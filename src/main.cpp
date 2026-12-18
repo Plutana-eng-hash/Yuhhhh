@@ -41,6 +41,7 @@ static cv::Mat capture(){
  int w=GetSystemMetrics(SM_CXSCREEN),h=GetSystemMetrics(SM_CYSCREEN);HDC s=GetDC(nullptr),m=CreateCompatibleDC(s);HBITMAP bm=CreateCompatibleBitmap(s,w,h);HGDIOBJ old=SelectObject(m,bm);BitBlt(m,0,0,w,h,s,0,0,SRCCOPY|CAPTUREBLT);
  BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=w;bi.bmiHeader.biHeight=-h;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=24;bi.bmiHeader.biCompression=BI_RGB;
  int stride=(w*3+3)&~3;std::vector<unsigned char> buf((size_t)stride*h);GetDIBits(m,bm,0,h,buf.data(),&bi,DIB_RGB_COLORS);cv::Mat out(h,w,CV_8UC3);for(int y=0;y<h;y++)memcpy(out.ptr(y),buf.data()+(size_t)y*stride,(size_t)w*3);
+ if(wnd){RECT r{};if(GetWindowRect(wnd,&r)){int x1=std::clamp(r.left,0,w),y1=std::clamp(r.top,0,h),x2=std::clamp(r.right,0,w),y2=std::clamp(r.bottom,0,h);if(x2>x1&&y2>y1)cv::rectangle(out,cv::Rect(x1,y1,x2-x1,y2-y1),cv::Scalar(8,13,20),cv::FILLED);}}
  SelectObject(m,old);DeleteObject(bm);DeleteDC(m);ReleaseDC(nullptr,s);return out;
 }
 static float val(const cv::Mat&o,int r,int c,int rows,int cols){if(o.size[1]==rows&&o.size[2]==cols)return o.ptr<float>(0,r)[c];return o.ptr<float>(0,c)[r];}
