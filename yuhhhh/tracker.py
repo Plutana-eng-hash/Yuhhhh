@@ -162,7 +162,14 @@ def analyze_video(
     # Import lazily so geometry helpers and unit tests do not require model dependencies.
     from ultralytics import YOLO
 
-    model = YOLO(model_name)\n    results = model.track(
+    capture = cv2.VideoCapture(str(source_path))
+    source_fps = float(capture.get(cv2.CAP_PROP_FPS))
+    capture.release()
+    if not math.isfinite(source_fps) or source_fps <= 0:
+        source_fps = 30.0
+
+    model = YOLO(model_name)
+    results = model.track(
         source=str(source_path),
         stream=True,
         persist=True,
@@ -182,9 +189,6 @@ def analyze_video(
             frame = result.orig_img.copy()
             height, width = frame.shape[:2]
             if writer is None:
-                source_fps = float(result.speed.get("fps", 0) or 0)
-                if not math.isfinite(source_fps) or source_fps <= 0:
-                    source_fps = 30.0
                 fourcc = cv2.VideoWriter_fourcc(*"mp4v")
                 writer = cv2.VideoWriter(
                     str(output_path), fourcc, source_fps, (width, height)
