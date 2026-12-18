@@ -21,7 +21,7 @@ COCO_SKELETON = (
 
 
 def draw_pose_overlay(frame, result, confidence_threshold: float = 0.25):
-    """Draw green bone connections and yellow joint dots when pose keypoints exist."""
+    """Draw a recognizable full human figure: head, torso, limbs, and yellow joints."""
     keypoints = getattr(result, "keypoints", None)
     if keypoints is None or keypoints.xy is None:
         return frame
@@ -33,26 +33,76 @@ def draw_pose_overlay(frame, result, confidence_threshold: float = 0.25):
         return frame
 
     height, width = frame.shape[:2]
+    green = (40, 235, 75)       # BGR bright green
+    outline = (5, 55, 20)       # dark edge for contrast
+    yellow = (0, 245, 255)      # BGR yellow
     for person_index, pose in enumerate(points):
-        count = len(pose)
-        # Select a known skeleton layout by keypoint count. Other custom models
-        # still get joint dots; their edges require a matching index map.
+        if len(pose) != 17:
+            continue
         visible = []
         for joint_index, (x, y) in enumerate(pose):
             score = float(scores[person_index, joint_index]) if scores is not None else 1.0
-            ok = score >= confidence_threshold and np.isfinite(x) and np.isfinite(y)
-            visible.append(ok and 0 <= x < width and 0 <= y < height)
-        skeleton = COCO_SKELETON if count == 17 else ()
-        if skeleton:
-            for a, b in skeleton:
-                if visible[a] and visible[b]:
-                    pa = tuple(np.round(pose[a]).astype(int))
-                    pb = tuple(np.round(pose[b]).astype(int))
-                    cv2.line(frame, pa, pb, (0, 220, 0), 2, cv2.LINE_AA)
-        for joint_index, (x, y) in enumerate(pose):
+            visible.append(score >= confidence_threshold and np.isfinite(x) and
+                           np.isfinite(y) and 0 <= x < width and 0 <= y < height)
+
+        def point(index):
+            return tuple(np.round(pose[index]).astype(int))
+
+        def segment(a, b, thickness):
+            if visible[a] and visible[b]:
+                cv2.line(frame, point(a), point(b), outline, thickness + 3, cv2.LINE_AA)
+                cv2.line(frame, point(a), point(b), green, thickness, cv2.LINE_AA)
+
+        # Estimate figure scale from the shoulder-to-hip span.
+        body_height = 0
+        if visible[5] and visible[6] and visible[11] and visible[12]:
+            shoulder_mid = (np.asarray(pose[5]) + np.asarray(pose[6])) / 2
+            hip_mid = (np.asarray(pose[11]) + np.asarray(pose[12])) / 2
+            body_height = float(np.linalg.norm(hip_mid - shoulder_mid))
+        limb_width = max(3, min(10, int(body_height * 0.075)))
+        torso_width = max(3, limb_width)
+
+        # Head: an oval around the predicted facial keypoints.
+        head_ids = [i for i in (0, 1, 2, 3, 4) if visible[i]]
+        if head_ids:
+            head_points = np.asarray([pose[i] for i in head_ids], dtype=np.float32)
+            center = tuple(np.round(head_points.mean(axis=0)).astype(int))
+            spread = np.ptp(head_points, axis=0)
+            shoulder_width = (float(np.linalg.norm(pose[5] - pose[6]))
+                              if visible[5] and visible[6] else float(spread[0]) * 2.5)
+            rx = max(8, int(max(spread[0] * 1.15, shoulder_width * 0.17)))
+            ry = max(10, int(max(spread[1] * 1.65, shoulder_width * 0.22)))
+            cv2.ellipse(frame, center, (rx, ry), 0, 0, 360, outline, limb_width + 3, cv2.LINE_AA)
+            cv2.ellipse(frame, center, (rx, ry), 0, 0, 360, green, limb_width, cv2.LINE_AA)
+
+        # Neck and torso silhouette: shoulders form the upper edge; hips form the waist.
+        if visible[5] and visible[6]:
+            shoulder_mid = tuple(np.round((pose[5] + pose[6]) / 2).astype(int))
+            if visible[0]:
+                cv2.line(frame, point(0), shoulder_mid, green, max(2, limb_width - 1), cv2.LINE_AA)
+            if visible[11] and visible[12]:
+                torso = np.asarray([pose[5], pose[6], pose[12], pose[11]], dtype=np.int32)
+                cv2.polylines(frame, [torso], True, outline, torso_width + 4, cv2.LINE_AA)
+                cv2.polylines(frame, [torso], True, green, torso_width, cv2.LINE_AA)
+                cv2.line(frame, shoulder_mid, tuple(np.round((pose[11] + pose[12]) / 2).astype(int)),
+                         green, max(2, torso_width - 1), cv2.LINE_AA)
+
+        # Arms and legs as thick, continuous limb shapes.
+        for a, b in ((5, 7), (7, 9), (6, 8), (8, 10),
+                     (11, 13), (13, 15), (12, 14), (14, 16)):
+            segment(a, b, limb_width)
+        # Shoulder and hip crossbars make the full body silhouette readable.
+        segment(5, 6, torso_width)
+        segment(11, 12, torso_width)
+
+        # Joints are drawn last so every joint remains visible over the bones.
+        for joint_index in range(17):
             if visible[joint_index]:
-                cv2.circle(frame, (int(round(x)), int(round(y))), 4, (0, 255, 255), -1, cv2.LINE_AA)
-                cv2.circle(frame, (int(round(x)), int(round(y))), 6, (0, 150, 255), 1, cv2.LINE_AA)
+                x, y = point(joint_index)
+                radius = max(4, limb_width + 1)
+                cv2.circle(frame, (x, y), radius + 2, outline, -1, cv2.LINE_AA)
+                cv2.circle(frame, (x, y), radius, yellow, -1, cv2.LINE_AA)
+                cv2.circle(frame, (x, y), radius + 2, (0, 165, 255), 1, cv2.LINE_AA)
     return frame
 
 
