@@ -10,6 +10,50 @@ import numpy as np
 from PIL import Image, ImageTk
 
 
+# COCO-17 pose edges: each pair connects two predicted anatomical keypoints.
+COCO_SKELETON = (
+    (5, 6), (5, 7), (7, 9), (6, 8), (8, 10),
+    (5, 11), (6, 12), (11, 12), (11, 13), (13, 15),
+    (12, 14), (14, 16), (0, 1), (0, 2), (1, 3),
+    (2, 4), (3, 5), (4, 6),
+)
+
+
+def draw_pose_overlay(frame, result, confidence_threshold: float = 0.25):
+    """Draw green bone connections and yellow joint dots when pose keypoints exist."""
+    keypoints = getattr(result, "keypoints", None)
+    if keypoints is None or keypoints.xy is None:
+        return frame
+    try:
+        points = keypoints.xy.detach().cpu().numpy()
+        scores = keypoints.conf
+        scores = scores.detach().cpu().numpy() if scores is not None else None
+    except Exception:
+        return frame
+
+    height, width = frame.shape[:2]
+    for person_index, pose in enumerate(points):
+        count = len(pose)
+        # The pretrained COCO pose model has 17 joints. For custom pose models,
+        # keep the dots and only draw the standard edges when the layout matches.
+        visible = []
+        for joint_index, (x, y) in enumerate(pose):
+            score = float(scores[person_index, joint_index]) if scores is not None else 1.0
+            ok = score >= confidence_threshold and np.isfinite(x) and np.isfinite(y)
+            visible.append(ok and 0 <= x < width and 0 <= y < height)
+        if count == 17:
+            for a, b in COCO_SKELETON:
+                if visible[a] and visible[b]:
+                    pa = tuple(np.round(pose[a]).astype(int))
+                    pb = tuple(np.round(pose[b]).astype(int))
+                    cv2.line(frame, pa, pb, (0, 220, 0), 2, cv2.LINE_AA)
+        for joint_index, (x, y) in enumerate(pose):
+            if visible[joint_index]:
+                cv2.circle(frame, (int(round(x)), int(round(y))), 4, (0, 255, 255), -1, cv2.LINE_AA)
+                cv2.circle(frame, (int(round(x)), int(round(y))), 6, (0, 150, 255), 1, cv2.LINE_AA)
+    return frame
+
+
 class ScreenDetectionApp:
     def __init__(self, model_name: str, confidence: float, image_size: int,
                  monitor_index: int = 1, target_fps: int = 20, classes=None):
@@ -18,7 +62,7 @@ class ScreenDetectionApp:
         self.stop_event = threading.Event()
         self.frames, self.logs = queue.Queue(maxsize=1), queue.Queue(maxsize=500)
         self.root = tk.Tk()
-        self.root.title("Yuhhhh | Live Screen Detection")
+        self.root.title("Yuhhhh | Live Screen Pose")
         self.root.geometry("1100x720")
         self.root.minsize(640, 420)
         self.root.configure(bg="#0b1118")
@@ -28,12 +72,12 @@ class ScreenDetectionApp:
         self.worker = threading.Thread(target=self._inference_loop, name="yuhhhh-inference", daemon=True)
         self.worker.start()
         self.root.after(25, self._refresh_ui)
-        self._log("INFO", "Yuhhhh starting; visual-only screen analysis enabled")
+        self._log("INFO", "Yuhhhh starting; visual-only screen pose analysis enabled")
 
     def _build_preview(self):
         header = tk.Frame(self.root, bg="#111d29", padx=14, pady=10)
         header.pack(fill="x")
-        tk.Label(header, text="YUHHHH  /  LIVE VISION", fg="#62caff", bg="#111d29",
+        tk.Label(header, text="YUHHHH  /  LIVE POSE", fg="#62caff", bg="#111d29",
                  font=("Segoe UI", 13, "bold")).pack(side="left")
         self.status = tk.Label(header, text="INITIALIZING", fg="#f0c66a", bg="#111d29",
                                font=("Consolas", 10, "bold"))
@@ -100,7 +144,7 @@ class ScreenDetectionApp:
             import mss
             import torch
             from ultralytics import YOLO
-            self._log("INFO", f"Loading model: {self.model_name}")
+            self._log("INFO", f"Loading pose model: {self.model_name}")
             model = YOLO(self.model_name)
             device = 0 if torch.cuda.is_available() else "cpu"
             half = device != "cpu"
@@ -121,6 +165,7 @@ class ScreenDetectionApp:
                         conf=self.confidence, imgsz=self.image_size, classes=self.classes,
                         max_det=40, device=device, half=half, verbose=False)[0]
                     annotated = result.plot(labels=True, conf=True, boxes=True)
+                    annotated = draw_pose_overlay(annotated, result, self.confidence)
                     elapsed_ms = (time.perf_counter() - started) * 1000.0
                     instant_fps = 1000.0 / max(elapsed_ms, 0.01)
                     smoothed_fps = instant_fps if not smoothed_fps else smoothed_fps * 0.8 + instant_fps * 0.2
@@ -142,7 +187,7 @@ class ScreenDetectionApp:
             while True:
                 line = self.logs.get_nowait()
                 self.console.configure(state="normal")
-                self.console.insert("end", line + "\\n")
+                self.console.insert("end", line + "\n")
                 self.console.see("end")
                 self.console.configure(state="disabled")
         except queue.Empty:
