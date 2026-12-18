@@ -1,89 +1,77 @@
 # Yuhhhh
 
-**Yuhhhh** is a video-based computer-vision tracking demo inspired by the visual style in the supplied gameplay clip.
+**Yuhhhh** is a live desktop computer-vision viewer inspired by the supplied gameplay clip. It opens a main screen-preview window and a separate debug-terminal window. The preview shows captured desktop frames with object-detection boxes, confidence labels, and tracker IDs drawn directly onto the displayed image.
 
-It analyzes a video file, detects people with a pretrained YOLO model, assigns persistent track IDs with ByteTrack, and renders a blue HUD with detection boxes, a center reticle, a highlighted nearest-to-center track, confidence, FPS, and track information.
+## What it does
 
-> **Scope:** this is an offline visual-analysis tool. It does not read game memory, hook into a game, inject input, move a mouse, or automate aiming. It is not an in-game cheat. The included general-purpose model may not reliably recognize characters rendered inside gameplay footage; game-specific accuracy requires a separately trained and properly licensed dataset/model.
+- Captures a selected monitor in real time with MSS.
+- Runs a lightweight Ultralytics YOLO nano detector and ByteTrack IDs.
+- Displays the captured screen and annotated detections in the **Yuhhhh | Live Screen Detection** window.
+- Opens a separate **Yuhhhh | Debug Terminal** with model, capture, timing, detection, and error logs.
+- Uses a latest-frame queue so slow inference does not build an ever-growing backlog.
+- Uses GPU inference automatically when CUDA is available; otherwise runs on CPU.
+- Keeps the earlier offline video-analysis mode.
 
-## Preview output
-
-The annotated MP4 is written to `runs/Yuhhhh/` by default. The original source video is never modified.
-
-## Requirements
-
-- Python 3.10+
-- A video file readable by OpenCV
-- CPU works; a supported NVIDIA GPU can accelerate inference
+> **Scope:** visual analysis only. Yuhhhh does not read game memory, hook into a game, inject input, move a mouse, or automate aiming. It is not an in-game cheat. The default COCO model detects general-purpose classes; it may not recognize stylized game characters reliably. For game-specific recognition, train or obtain a properly licensed model and dataset.
 
 ## Install
 
+Python 3.10+ is recommended.
+
 ```bash
 python -m venv .venv
-# Windows:
-.venv\Scripts\activate
-# macOS / Linux:
+# Windows
+.venv\\Scripts\\activate
+# macOS / Linux
 source .venv/bin/activate
-
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-## Run
+## Start live screen detection
+
+```bash
+python main.py --screen
+```
+
+The first launch downloads the model weights automatically. The main preview and debug terminal are independent windows. Close the main preview to stop capture.
+
+Useful options:
+
+```bash
+python main.py --screen --model yolo26n.pt --imgsz 512 --fps 20 --conf 0.25
+python main.py --screen --monitor 2 --imgsz 416 --fps 12
+python main.py --screen --classes 0,2,7
+```
+
+`--monitor` uses MSS monitor numbering: `1` is usually the primary display, `2` the next display. The default class `0` is the COCO person class; `--classes` overrides it with comma-separated COCO class IDs.
+
+**Single-monitor note:** the capture includes everything visible on the selected display, including application windows. For the cleanest feed, run the preview on a second display while capturing the gameplay display, or keep the preview positioned outside the area you are interested in.
+
+## Analyze a video file
 
 ```bash
 python main.py --source path/to/clip.mp4
 ```
 
-Choose a different model, output file, or tracker:
+Output is saved to `runs/Yuhhhh/annotated.mp4`. The source video is not modified. Use `--no-preview` to render without a preview window.
 
-```bash
-python main.py --source clip.mp4 --model yolo26n.pt --tracker bytetrack.yaml --output runs/Yuhhhh/annotated.mp4
-```
+## Performance
 
-Press `q` in the preview window to stop early. Use `--no-preview` to render without opening a window:
+- `yolo26n.pt` is the default nano model.
+- `--imgsz 416` or `512` can reduce inference time on slower hardware; smaller inputs can miss small objects.
+- `--fps` limits capture/inference frequency and avoids wasting cycles on frames that cannot be processed in time.
+- CUDA is selected automatically when available, with half precision enabled on CUDA.
+- The display queue retains only the newest frame to avoid latency growth.
+- Close other GPU-heavy applications for better throughput.
 
-```bash
-python main.py --source clip.mp4 --no-preview
-```
-
-The first run downloads the selected model weights through Ultralytics. You can pass a local compatible `.pt` checkpoint with `--model`.
-
-## HUD
-
-- **Blue boxes:** detected people
-- **ID labels:** tracker identities when available
-- **Highlighted box:** the visible detection whose center is closest to the frame reticle (display-only)
-- **Center reticle / connector:** visual reference only
-- **HUD stats:** current inference FPS, frame number, and visible track count
-
-The nearest-to-center highlight is a visualization aid. It does not send any control signals.
-
-## Performance tips
-
-- Start with the nano model (`yolo26n.pt`).
-- Lower `--imgsz` (for example, `640` or `512`) on slower hardware.
-- Use a GPU-enabled PyTorch installation when supported by your system.
-- For high-resolution footage, consider resizing a copy of the video before analysis.
-
-## Project layout
-
-```
-Yuhhhh/
-├── main.py
-├── requirements.txt
-├── yuhhhh/
-│   ├── __init__.py
-│   ├── cli.py
-│   └── tracker.py
-└── tests/
-    └── test_tracker.py
-```
+Actual FPS depends on the model, display resolution, CPU/GPU, and scene complexity. No fixed FPS is guaranteed.
 
 ## Public technical references
 
-- [Ultralytics tracking mode](https://docs.ultralytics.com/modes/track/) — frame-by-frame object tracking, persistent IDs, and tracker selection.
-- [Ultralytics tracking datasets overview](https://docs.ultralytics.com/datasets/track/) — using pretrained detection models with trackers.
-- [OpenCV documentation](https://docs.opencv.org/) — video decoding, drawing, and video output.
+- [Ultralytics Predict mode](https://docs.ultralytics.com/modes/predict/) — live screen/video inputs, streaming inference, result boxes, and prediction arguments.
+- [Ultralytics Track mode](https://docs.ultralytics.com/modes/track/) — persistent object IDs and tracker configuration.
+- [MSS documentation](https://python-mss.readthedocs.io/) — fast cross-platform screenshots.
+- [OpenCV documentation](https://docs.opencv.org/) — image conversion, drawing, and video output.
 
-Check the applicable Ultralytics licensing terms before using the library or its models in a distributed or commercial product. Model accuracy depends on the model, input footage, and environment.
+Review the applicable Ultralytics library and model licensing terms before distributing or using this project commercially.
