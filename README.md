@@ -46,7 +46,7 @@ python main.py --screen --classes 0,2,7
 
 `--monitor` uses MSS monitor numbering: `1` is usually the primary display, `2` the next display. The default class `0` is the COCO person class; `--classes` overrides it with comma-separated COCO class IDs.
 
-**Single-monitor note:** the capture includes everything visible on the selected display, including application windows. For the cleanest feed, run the preview on a second display while capturing the gameplay display, or keep the preview positioned outside the area you are interested in.
+**Display note:** monitor capture includes all visible windows. Use a second display for the Yuhhhh preview/debug windows and capture the display showing the content you want analyzed. On a single display, the preview window itself can appear recursively in the captured image; this build does not yet exclude its own windows from desktop capture.
 
 ## Analyze a video file
 
