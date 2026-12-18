@@ -4,7 +4,6 @@ import queue
 import threading
 import time
 import tkinter as tk
-from tkinter import ttk
 import traceback
 import cv2
 import numpy as np
