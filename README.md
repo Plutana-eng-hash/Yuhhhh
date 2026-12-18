@@ -20,3 +20,6 @@ cmake -S . -B build -A x64 -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/build
 cmake --build build --config Release
 
 CPU is the supported default. CUDA requires a custom OpenCV build with CUDA DNN support; this workflow does not claim GPU acceleration. Screen analysis is visual-only and does not read game memory or inject input.
+
+## Runtime files and licensing
+The ZIP includes OpenCV runtime DLLs and the pretrained ONNX human-pose model; keep them beside Yuhhhh.exe. The model is distributed by a third-party Hugging Face repository and is based on Ultralytics YOLO26 pose weights. Review the model and Ultralytics licensing terms before redistribution or commercial use.
