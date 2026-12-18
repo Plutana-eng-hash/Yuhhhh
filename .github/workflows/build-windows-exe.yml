@@ -15,13 +15,19 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - name: Install OpenCV C++ dependencies
-        uses: lukka/run-vcpkg@v11
+      - name: Checkout vcpkg
+        uses: actions/checkout@v4
         with:
-          vcpkgDirectory: ${{ runner.workspace }}/vcpkg
-          vcpkgJsonGlob: vcpkg.json
+          repository: microsoft/vcpkg
+          ref: 2025.11.19
+          path: vcpkg
+      - name: Bootstrap vcpkg and install OpenCV
+        shell: pwsh
+        run: |
+          .\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+          .\vcpkg\vcpkg.exe install opencv4[dnn]:x64-windows
       - name: Configure CMake
-        run: cmake -S . -B build -A x64 -DCMAKE_TOOLCHAIN_FILE="${{ runner.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
+        run: cmake -S . -B build -A x64 -DCMAKE_TOOLCHAIN_FILE="vcpkg/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
       - name: Compile optimized Release EXE
         run: cmake --build build --config Release --parallel
       - name: Download and verify human pose model
