@@ -41,6 +41,9 @@ jobs:
           New-Item -ItemType Directory -Force package | Out-Null
           Copy-Item build/Release/Yuhhhh.exe package/
           Copy-Item build/Release/yolo26n-pose.onnx package/
+          $dlls = Get-ChildItem "vcpkg_installed/x64-windows/bin/*.dll"
+          if (!$dlls) { throw "OpenCV runtime DLLs were not found in the vcpkg install." }
+          $dlls | Copy-Item -Destination package/
           Compress-Archive package/* Yuhhhh-Native-Windows-x64.zip -CompressionLevel Optimal
       - uses: actions/upload-artifact@v4
         with:
