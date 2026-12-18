@@ -159,7 +159,10 @@ def analyze_video(
     output_path = Path(output).expanduser()
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Import lazily so geometry helpers and unit tests do not require model dependencies.\n    from ultralytics import YOLO\n\n    model = YOLO(model_name)\n    results = model.track(
+    # Import lazily so geometry helpers and unit tests do not require model dependencies.
+    from ultralytics import YOLO
+
+    model = YOLO(model_name)\n    results = model.track(
         source=str(source_path),
         stream=True,
         persist=True,
