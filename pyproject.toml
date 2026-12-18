@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yuhhhh"
+version = "1.0.0"
+description = "Offline computer-vision video tracking demo with a futuristic HUD"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "ultralytics>=8.4.63",
+  "opencv-python>=4.9.0",
+  "numpy>=1.26.0",
+]
+
+[project.scripts]
+yuhhhh = "yuhhhh.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["yuhhhh*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
