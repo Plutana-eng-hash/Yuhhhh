@@ -1,0 +1,78 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <wininet.h>
+#include <opencv2/opencv.hpp>
+#include <opencv2/dnn.hpp>
+#include <atomic>
+#include <thread>
+#include <mutex>
+#include <vector>
+#include <string>
+#include <filesystem>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <chrono>
+
+namespace fs=std::filesystem;
+static constexpr int S=640, K=17;
+static const int EDGES[][2]={{5,6},{5,7},{7,9},{6,8},{8,10},{5,11},{6,12},{11,12},{11,13},{13,15},{12,14},{14,16},{0,1},{0,2},{1,3},{2,4}};
+struct Pose{cv::Rect box;cv::Point2f p[K];float c[K]{};};
+static std::atomic<bool> live{true}; static std::mutex frameLock,statusLock;
+static cv::Mat displayFrame; static std::wstring status=L"Starting…"; static std::atomic<int> latency{0}; static HWND wnd=nullptr;
+
+static void setStatus(const std::wstring&s){{std::lock_guard<std::mutex>g(statusLock);status=s;}if(wnd)PostMessageW(wnd,WM_APP+1,0,0);}
+static std::wstring getStatus(){std::lock_guard<std::mutex>g(statusLock);return status;}
+static fs::path exeDir(){wchar_t p[MAX_PATH]{};GetModuleFileNameW(nullptr,p,MAX_PATH);return fs::path(p).parent_path();}
+static bool getModel(const fs::path&p){
+ if(fs::exists(p)&&fs::file_size(p)>1000000)return true;
+ setStatus(L"Downloading human pose model…");
+ HINTERNET h=InternetOpenW(L"Yuhhhh/1.0",INTERNET_OPEN_TYPE_PRECONFIG,nullptr,nullptr,0);if(!h)return false;
+ HINTERNET u=InternetOpenUrlW(h,L"https://huggingface.co/prithivMLmods/YOLO26-ONNX/resolve/main/yolo26n-pose/yolo26n-pose.onnx",nullptr,0,INTERNET_FLAG_RELOAD|INTERNET_FLAG_SECURE,0);
+ if(!u){InternetCloseHandle(h);return false;}
+ fs::path tmp=p;tmp+=L".download";HANDLE f=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+ if(f==INVALID_HANDLE_VALUE){InternetCloseHandle(u);InternetCloseHandle(h);return false;}
+ char b[65536];DWORD n=0,w=0;bool ok=true;while(InternetReadFile(u,b,sizeof(b),&n)&&n){if(!WriteFile(f,b,n,&w,nullptr)||w!=n){ok=false;break;}}
+ CloseHandle(f);InternetCloseHandle(u);InternetCloseHandle(h);
+ if(ok&&fs::exists(tmp)&&fs::file_size(tmp)>1000000){std::error_code e;fs::rename(tmp,p,e);if(e){fs::remove(p,e);fs::rename(tmp,p,e);}return !e;}fs::remove(tmp);return false;
+}
+static cv::Mat capture(){
+ int w=GetSystemMetrics(SM_CXSCREEN),h=GetSystemMetrics(SM_CYSCREEN);HDC s=GetDC(nullptr),m=CreateCompatibleDC(s);HBITMAP bm=CreateCompatibleBitmap(s,w,h);HGDIOBJ old=SelectObject(m,bm);BitBlt(m,0,0,w,h,s,0,0,SRCCOPY|CAPTUREBLT);
+ BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=w;bi.bmiHeader.biHeight=-h;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=24;bi.bmiHeader.biCompression=BI_RGB;
+ int stride=(w*3+3)&~3;std::vector<unsigned char> buf((size_t)stride*h);GetDIBits(m,bm,0,h,buf.data(),&bi,DIB_RGB_COLORS);cv::Mat out(h,w,CV_8UC3);for(int y=0;y<h;y++)memcpy(out.ptr(y),buf.data()+(size_t)y*stride,(size_t)w*3);
+ SelectObject(m,old);DeleteObject(bm);DeleteDC(m);ReleaseDC(nullptr,s);return out;
+}
+static float val(const cv::Mat&o,int r,int c,int rows,int cols){if(o.size[1]==rows&&o.size[2]==cols)return o.ptr<float>(0,r)[c];return o.ptr<float>(0,c)[r];}
+static std::vector<Pose> runPose(cv::dnn::Net&net,const cv::Mat&im){
+ float sc=std::min(S/(float)im.cols,S/(float)im.rows);int nw=(int)std::round(im.cols*sc),nh=(int)std::round(im.rows*sc),px=(S-nw)/2,py=(S-nh)/2;
+ cv::Mat canvas(S,S,CV_8UC3,cv::Scalar(114,114,114)),rs;cv::resize(im,rs,{nw,nh});rs.copyTo(canvas({px,py,nw,nh}));
+ cv::Mat blob=cv::dnn::blobFromImage(canvas,1.0/255.0,{S,S},{},true,false);net.setInput(blob);cv::Mat o=net.forward();std::vector<Pose> out;
+ if(o.dims!=3||o.type()!=CV_32F)return out;bool rowFirst=(o.size[2]>=56&&o.size[1]!=56);int rows=rowFirst?o.size[1]:o.size[2],cols=rowFirst?o.size[2]:o.size[1];if(cols<56)return out;
+ for(int i=0;i<rows;i++){float x=val(o,i,0,rows,cols),y=val(o,i,1,rows,cols),w=val(o,i,2,rows,cols),h=val(o,i,3,rows,cols),conf=val(o,i,4,rows,cols);if(!std::isfinite(conf)||conf<.28f)continue;
+ Pose p{};int l=std::clamp((int)((x-w/2-px)/sc),0,im.cols-1),t=std::clamp((int)((y-h/2-py)/sc),0,im.rows-1),r=std::clamp((int)((x+w/2-px)/sc),0,im.cols-1),b=std::clamp((int)((y+h/2-py)/sc),0,im.rows-1);p.box={l,t,std::max(1,r-l),std::max(1,b-t)};
+ for(int k=0;k<K;k++){p.p[k]={(val(o,i,5+k*3,rows,cols)-px)/sc,(val(o,i,6+k*3,rows,cols)-py)/sc};p.c[k]=val(o,i,7+k*3,rows,cols);}
+ out.push_back(p);}return out;
+}
+static void draw(cv::Mat&im,const std::vector<Pose>&ps){
+ for(const auto&p:ps){cv::rectangle(im,p.box,{30,210,50},1,cv::LINE_AA);
+ for(auto&e:EDGES){int a=e[0],b=e[1];if(p.c[a]>.22f&&p.c[b]>.22f){cv::Point x(cvRound(p.p[a].x),cvRound(p.p[a].y)),y(cvRound(p.p[b].x),cvRound(p.p[b].y));cv::line(im,x,y,{20,40,15},7,cv::LINE_AA);cv::line(im,x,y,{35,235,65},3,cv::LINE_AA);}}
+ if(p.c[0]>.22f){cv::Point h(cvRound(p.p[0].x),cvRound(p.p[0].y));int rad=std::clamp(p.box.width/18,7,22);cv::circle(im,h,rad,{20,40,15},5,cv::LINE_AA);cv::circle(im,h,rad,{35,235,65},2,cv::LINE_AA);}
+ for(int k=0;k<K;k++)if(p.c[k]>.22f){cv::Point q(cvRound(p.p[k].x),cvRound(p.p[k].y));cv::circle(im,q,6,{20,40,15},-1,cv::LINE_AA);cv::circle(im,q,4,{0,245,255},-1,cv::LINE_AA);}
+ }}
+static void worker(){
+ try{auto model=exeDir()/L"yolo26n-pose.onnx";if(!getModel(model)){setStatus(L"Model download failed — check internet.");return;}
+ cv::setNumThreads(std::clamp((int)std::thread::hardware_concurrency(),1,6));auto net=cv::dnn::readNetFromONNX(model.string());net.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);net.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);setStatus(L"Live • CPU inference • Human pose ready");
+ while(live){auto t=std::chrono::steady_clock::now();cv::Mat f=capture();if(f.empty()){std::this_thread::sleep_for(std::chrono::milliseconds(100));continue;}auto poses=runPose(net,f);draw(f,poses);latency=(int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-t).count();{std::lock_guard<std::mutex>g(frameLock);displayFrame=std::move(f);}if(latency<40)std::this_thread::sleep_for(std::chrono::milliseconds(40-latency));if(wnd)InvalidateRect(wnd,nullptr,FALSE);}
+ }catch(const cv::Exception&e){std::wstring s(e.what(),e.what()+strlen(e.what()));setStatus(L"Vision error: "+s);}catch(...){setStatus(L"Unexpected native error");}}
+static void paint(HWND h,HDC dc){
+ RECT rc;GetClientRect(h,&rc);HBRUSH bg=CreateSolidBrush(RGB(8,13,20));FillRect(dc,&rc,bg);DeleteObject(bg);RECT hd{0,0,rc.right,52};HBRUSH hb=CreateSolidBrush(RGB(17,29,43));FillRect(dc,&hd,hb);DeleteObject(hb);
+ SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(85,205,255));HFONT f=CreateFontW(20,0,0,0,FW_BOLD,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");auto old=(HFONT)SelectObject(dc,f);TextOutW(dc,18,15,L"YUHHHH  /  HUMAN POSE",21);SelectObject(dc,old);DeleteObject(f);
+ auto s=getStatus()+L"   |   "+std::to_wstring(latency.load())+L" ms";SetTextColor(dc,RGB(190,205,220));TextOutW(dc,std::max(18,rc.right-(int)s.size()*8-20),18,s.c_str(),(int)s.size());
+ cv::Mat frame;{std::lock_guard<std::mutex>g(frameLock);if(!displayFrame.empty())frame=displayFrame.clone();}
+ RECT v{12,64,rc.right-12,rc.bottom-12};if(frame.empty()){SetTextColor(dc,RGB(150,170,190));TextOutW(dc,30,90,L"Waiting for live screen frames…",32);return;}
+ double z=std::min((v.right-v.left)/(double)frame.cols,(v.bottom-v.top)/(double)frame.rows);int w=(int)(frame.cols*z),hh=(int)(frame.rows*z),x=v.left+(v.right-v.left-w)/2,y=v.top+(v.bottom-v.top-hh)/2;
+ BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=frame.cols;bi.bmiHeader.biHeight=-frame.rows;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=24;bi.bmiHeader.biCompression=BI_RGB;StretchDIBits(dc,x,y,w,hh,0,0,frame.cols,frame.rows,frame.data,&bi,DIB_RGB_COLORS,SRCCOPY);
+}
+static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){if(m==WM_PAINT){PAINTSTRUCT p;HDC d=BeginPaint(h,&p);paint(h,d);EndPaint(h,&p);return 0;}if(m==WM_ERASEBKGND)return 1;if(m==WM_APP+1){InvalidateRect(h,nullptr,FALSE);return 0;}if(m==WM_DESTROY){live=false;PostQuitMessage(0);return 0;}return DefWindowProcW(h,m,w,l);}
+int WINAPI wWinMain(HINSTANCE i,HINSTANCE,PWSTR,int show){SetProcessDPIAware();WNDCLASSEXW c{sizeof(c)};c.lpfnWndProc=proc;c.hInstance=i;c.hCursor=LoadCursor(nullptr,IDC_ARROW);c.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);c.lpszClassName=L"YuhhhhNative";RegisterClassExW(&c);wnd=CreateWindowExW(0,c.lpszClassName,L"Yuhhhh — Native Human Pose",WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,1200,780,nullptr,nullptr,i,nullptr);if(!wnd)return 1;ShowWindow(wnd,show);UpdateWindow(wnd);std::thread t(worker);MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}live=false;if(t.joinable())t.join();return 0;}

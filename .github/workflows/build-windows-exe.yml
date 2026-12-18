@@ -1,130 +1,50 @@
-name: Build Windows EXE
-
+name: Build Native C++ Windows EXE
 on:
   push:
     branches: [main]
-    paths:
-      - "**.py"
-      - "requirements.txt"
-      - "requirements-build.txt"
-      - "pyproject.toml"
-      - ".github/workflows/build-windows-exe.yml"
+    paths: ["src/**", "CMakeLists.txt", "vcpkg.json", ".github/workflows/build-windows-exe.yml"]
   workflow_dispatch:
-
 permissions:
   contents: read
-
 concurrency:
-  group: windows-exe-${{ github.ref }}
+  group: native-windows-exe-${{ github.ref }}
   cancel-in-progress: true
-
 jobs:
   build:
-    name: Build Yuhhhh Windows packages
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 90
     steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - name: Install OpenCV C++ dependencies
+        uses: lukka/run-vcpkg@v11
         with:
-          python-version: "3.11"
-          cache: pip
-          cache-dependency-path: |
-            requirements.txt
-            requirements-build.txt
-
-      - name: Upgrade packaging tools
-        run: python -m pip install --upgrade pip wheel setuptools
-
-      - name: Install CPU PyTorch
-        run: python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-
-      - name: Install application and build dependencies
-        run: python -m pip install -r requirements.txt -r requirements-build.txt
-
-      - name: Validate app and pose support
+          vcpkgDirectory: ${{ runner.workspace }}/vcpkg
+          vcpkgJsonGlob: vcpkg.json
+      - name: Configure CMake
+        run: cmake -S . -B build -A x64 -DCMAKE_TOOLCHAIN_FILE="${{ runner.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
+      - name: Compile optimized Release EXE
+        run: cmake --build build --config Release --parallel
+      - name: Download and verify human pose model
         shell: pwsh
         run: |
-          python -m compileall -q main.py yuhhhh
-          python main.py --help
-          python -c "import cv2, mss, numpy, PIL, torch, ultralytics; from yuhhhh.screen_app import draw_pose_overlay; print('All app and pose imports passed')"
-
-      # Keep a one-file build for users with enough free TEMP space.
-      - name: Build single-file executable
-        run: >
-          python -m PyInstaller
-          --noconfirm
-          --clean
-          --onefile
-          --windowed
-          --name Yuhhhh
-          --distpath dist-onefile
-          --workpath build-onefile
-          --collect-all ultralytics
-          --collect-all torch
-          --collect-all torchvision
-          --collect-all cv2
-          --collect-all mss
-          --collect-all PIL
-          --collect-all numpy
-          --hidden-import=tkinter
-          --hidden-import=tkinter.ttk
-          main.py
-
-      - name: Verify single-file executable
+          Invoke-WebRequest -Uri "https://huggingface.co/prithivMLmods/YOLO26-ONNX/resolve/main/yolo26n-pose/yolo26n-pose.onnx" -OutFile "build/Release/yolo26n-pose.onnx"
+          $hash = (Get-FileHash "build/Release/yolo26n-pose.onnx" -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne "e179a0151931938003168042a0e385305509b3c9d76f475ca74bf66dfe19c287") { throw "Model checksum mismatch: $hash" }
+      - name: Verify output
         shell: pwsh
         run: |
-          $exe = "dist-onefile/Yuhhhh.exe"
-          if (!(Test-Path $exe)) { throw "Build did not produce $exe" }
-          if ((Get-Item $exe).Length -lt 1000000) { throw "Single-file executable is unexpectedly small" }
-
-      # This portable folder avoids PyInstaller one-file's runtime extraction step.
-      - name: Build portable folder executable
-        run: >
-          python -m PyInstaller
-          --noconfirm
-          --clean
-          --onedir
-          --windowed
-          --name Yuhhhh
-          --distpath dist-portable
-          --workpath build-portable
-          --collect-all ultralytics
-          --collect-all torch
-          --collect-all torchvision
-          --collect-all cv2
-          --collect-all mss
-          --collect-all PIL
-          --collect-all numpy
-          --hidden-import=tkinter
-          --hidden-import=tkinter.ttk
-          main.py
-
-      - name: Verify portable executable and package
+          if (!(Test-Path "build/Release/Yuhhhh.exe")) { throw "Yuhhhh.exe missing" }
+          if (!(Test-Path "build/Release/yolo26n-pose.onnx")) { throw "Pose model missing" }
+      - name: Package application
         shell: pwsh
         run: |
-          $exe = "dist-portable/Yuhhhh/Yuhhhh.exe"
-          if (!(Test-Path $exe)) { throw "Portable build did not produce $exe" }
-          if ((Get-Item $exe).Length -lt 1000000) { throw "Portable executable is unexpectedly small" }
-          Compress-Archive -Path "dist-portable/Yuhhhh/*" -DestinationPath "Yuhhhh-Portable-Windows-x64.zip" -CompressionLevel NoCompression
-
-      - name: Upload single-file executable
-        uses: actions/upload-artifact@v4
+          New-Item -ItemType Directory -Force package | Out-Null
+          Copy-Item build/Release/Yuhhhh.exe package/
+          Copy-Item build/Release/yolo26n-pose.onnx package/
+          Compress-Archive package/* Yuhhhh-Native-Windows-x64.zip -CompressionLevel Optimal
+      - uses: actions/upload-artifact@v4
         with:
-          name: Yuhhhh-Single-File-Windows-x64
-          path: dist-onefile/Yuhhhh.exe
+          name: Yuhhhh-Native-Windows-x64
+          path: Yuhhhh-Native-Windows-x64.zip
           if-no-files-found: error
-          compression-level: 0
-          retention-days: 30
-
-      - name: Upload portable package (recommended)
-        uses: actions/upload-artifact@v4
-        with:
-          name: Yuhhhh-Portable-Windows-x64
-          path: Yuhhhh-Portable-Windows-x64.zip
-          if-no-files-found: error
-          compression-level: 0
           retention-days: 30
