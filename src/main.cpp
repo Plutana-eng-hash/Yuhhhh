@@ -41,7 +41,7 @@ static cv::Mat capture(){
  int w=GetSystemMetrics(SM_CXSCREEN),h=GetSystemMetrics(SM_CYSCREEN);HDC s=GetDC(nullptr),m=CreateCompatibleDC(s);HBITMAP bm=CreateCompatibleBitmap(s,w,h);HGDIOBJ old=SelectObject(m,bm);BitBlt(m,0,0,w,h,s,0,0,SRCCOPY|CAPTUREBLT);SelectObject(m,old);
  BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=w;bi.bmiHeader.biHeight=-h;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=24;bi.bmiHeader.biCompression=BI_RGB;
  int stride=(w*3+3)&~3;std::vector<unsigned char> buf((size_t)stride*h);GetDIBits(m,bm,0,h,buf.data(),&bi,DIB_RGB_COLORS);cv::Mat out(h,w,CV_8UC3);for(int y=0;y<h;y++)memcpy(out.ptr(y),buf.data()+(size_t)y*stride,(size_t)w*3);
- if(wnd){RECT r{};if(GetWindowRect(wnd,&r)){int x1=std::clamp(r.left,0,w),y1=std::clamp(r.top,0,h),x2=std::clamp(r.right,0,w),y2=std::clamp(r.bottom,0,h);if(x2>x1&&y2>y1)cv::rectangle(out,cv::Rect(x1,y1,x2-x1,y2-y1),cv::Scalar(8,13,20),cv::FILLED);}}
+ if(wnd){RECT r{};if(GetWindowRect(wnd,&r)){int x1=std::clamp<int>((int)r.left,0,w),y1=std::clamp<int>((int)r.top,0,h),x2=std::clamp<int>((int)r.right,0,w),y2=std::clamp<int>((int)r.bottom,0,h);if(x2>x1&&y2>y1)cv::rectangle(out,cv::Rect(x1,y1,x2-x1,y2-y1),cv::Scalar(8,13,20),cv::FILLED);}}
  DeleteObject(bm);DeleteDC(m);ReleaseDC(nullptr,s);return out;
 }
 static float val(const cv::Mat&o,int r,int c,int rows,int cols){if(o.size[1]==rows&&o.size[2]==cols)return o.ptr<float>(0,r)[c];return o.ptr<float>(0,c)[r];}
@@ -69,7 +69,7 @@ static void worker(){
 static void paint(HWND h,HDC dc){
  RECT rc;GetClientRect(h,&rc);HBRUSH bg=CreateSolidBrush(RGB(8,13,20));FillRect(dc,&rc,bg);DeleteObject(bg);RECT hd{0,0,rc.right,52};HBRUSH hb=CreateSolidBrush(RGB(17,29,43));FillRect(dc,&hd,hb);DeleteObject(hb);
  SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(85,205,255));HFONT f=CreateFontW(20,0,0,0,FW_BOLD,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");auto old=(HFONT)SelectObject(dc,f);TextOutW(dc,18,15,L"YUHHHH  /  HUMAN POSE",21);SelectObject(dc,old);DeleteObject(f);
- auto s=getStatus()+L"   |   "+std::to_wstring(latency.load())+L" ms";SetTextColor(dc,RGB(190,205,220));TextOutW(dc,std::max(18,rc.right-(int)s.size()*8-20),18,s.c_str(),(int)s.size());
+ auto s=getStatus()+L"   |   "+std::to_wstring(latency.load())+L" ms";SetTextColor(dc,RGB(190,205,220));TextOutW(dc,std::max(18,(int)rc.right-(int)s.size()*8-20),18,s.c_str(),(int)s.size());
  cv::Mat frame;{std::lock_guard<std::mutex>g(frameLock);if(!displayFrame.empty())frame=displayFrame.clone();}
  RECT v{12,64,rc.right-12,rc.bottom-12};if(frame.empty()){SetTextColor(dc,RGB(150,170,190));TextOutW(dc,30,90,L"Waiting for live screen frames…",32);return;}
  double z=std::min((v.right-v.left)/(double)frame.cols,(v.bottom-v.top)/(double)frame.rows);int w=(int)(frame.cols*z),hh=(int)(frame.rows*z),x=v.left+(v.right-v.left-w)/2,y=v.top+(v.bottom-v.top-hh)/2;
