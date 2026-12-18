@@ -17,6 +17,12 @@ COCO_SKELETON = (
     (12, 14), (14, 16), (0, 1), (0, 2), (1, 3),
     (2, 4), (3, 5), (4, 6),
 )
+# Ultralytics Tiger-Pose 12-point layout: nose, head, withers, tail base,
+# hind-leg joints/paws, then front-leg wrists/paws.
+TIGER_SKELETON = (
+    (0, 1), (1, 2), (2, 3), (3, 4), (4, 5),
+    (3, 6), (6, 7), (2, 8), (8, 9), (2, 10), (10, 11),
+)
 
 
 def draw_pose_overlay(frame, result, confidence_threshold: float = 0.25):
@@ -34,15 +40,16 @@ def draw_pose_overlay(frame, result, confidence_threshold: float = 0.25):
     height, width = frame.shape[:2]
     for person_index, pose in enumerate(points):
         count = len(pose)
-        # The pretrained COCO pose model has 17 joints. For custom pose models,
-        # keep the dots and only draw the standard edges when the layout matches.
+        # Select a known skeleton layout by keypoint count. Other custom models
+        # still get joint dots; their edges require a matching index map.
         visible = []
         for joint_index, (x, y) in enumerate(pose):
             score = float(scores[person_index, joint_index]) if scores is not None else 1.0
             ok = score >= confidence_threshold and np.isfinite(x) and np.isfinite(y)
             visible.append(ok and 0 <= x < width and 0 <= y < height)
-        if count == 17:
-            for a, b in COCO_SKELETON:
+        skeleton = COCO_SKELETON if count == 17 else TIGER_SKELETON if count == 12 else ()
+        if skeleton:
+            for a, b in skeleton:
                 if visible[a] and visible[b]:
                     pa = tuple(np.round(pose[a]).astype(int))
                     pb = tuple(np.round(pose[b]).astype(int))
