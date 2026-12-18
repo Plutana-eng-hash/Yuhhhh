@@ -20,9 +20,9 @@ concurrency:
 
 jobs:
   build:
-    name: Build Yuhhhh.exe (Windows x64)
+    name: Build Yuhhhh Windows packages
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -45,14 +45,15 @@ jobs:
       - name: Install application and build dependencies
         run: python -m pip install -r requirements.txt -r requirements-build.txt
 
-      - name: Validate application imports and CLI
+      - name: Validate app and pose support
         shell: pwsh
         run: |
           python -m compileall -q main.py yuhhhh
           python main.py --help
-          python -c "import cv2, mss, numpy, PIL, torch, ultralytics; print('Build dependencies imported successfully')"
+          python -c "import cv2, mss, numpy, PIL, torch, ultralytics; from yuhhhh.screen_app import draw_pose_overlay; print('All app and pose imports passed')"
 
-      - name: Build one-file Windows executable
+      # Keep a one-file build for users with enough free TEMP space.
+      - name: Build single-file executable
         run: >
           python -m PyInstaller
           --noconfirm
@@ -60,6 +61,8 @@ jobs:
           --onefile
           --windowed
           --name Yuhhhh
+          --distpath dist-onefile
+          --workpath build-onefile
           --collect-all ultralytics
           --collect-all torch
           --collect-all torchvision
@@ -71,20 +74,57 @@ jobs:
           --hidden-import=tkinter.ttk
           main.py
 
-      - name: Verify executable
+      - name: Verify single-file executable
         shell: pwsh
         run: |
-          $exe = "dist/Yuhhhh.exe"
+          $exe = "dist-onefile/Yuhhhh.exe"
           if (!(Test-Path $exe)) { throw "Build did not produce $exe" }
-          $item = Get-Item $exe
-          if ($item.Length -lt 1000000) { throw "Executable is unexpectedly small: $($item.Length) bytes" }
-          Write-Host "Created $($item.Name) ($([math]::Round($item.Length / 1MB, 1)) MB)"
+          if ((Get-Item $exe).Length -lt 1000000) { throw "Single-file executable is unexpectedly small" }
+
+      # This portable folder avoids PyInstaller one-file's runtime extraction step.
+      - name: Build portable folder executable
+        run: >
+          python -m PyInstaller
+          --noconfirm
+          --clean
+          --onedir
+          --windowed
+          --name Yuhhhh
+          --distpath dist-portable
+          --workpath build-portable
+          --collect-all ultralytics
+          --collect-all torch
+          --collect-all torchvision
+          --collect-all cv2
+          --collect-all mss
+          --collect-all PIL
+          --collect-all numpy
+          --hidden-import=tkinter
+          --hidden-import=tkinter.ttk
+          main.py
+
+      - name: Verify portable executable and package
+        shell: pwsh
+        run: |
+          $exe = "dist-portable/Yuhhhh/Yuhhhh.exe"
+          if (!(Test-Path $exe)) { throw "Portable build did not produce $exe" }
+          if ((Get-Item $exe).Length -lt 1000000) { throw "Portable executable is unexpectedly small" }
+          Compress-Archive -Path "dist-portable/Yuhhhh/*" -DestinationPath "Yuhhhh-Portable-Windows-x64.zip" -CompressionLevel NoCompression
 
       - name: Upload single-file executable
         uses: actions/upload-artifact@v4
         with:
-          name: Yuhhhh-Windows-x64
-          path: dist/Yuhhhh.exe
+          name: Yuhhhh-Single-File-Windows-x64
+          path: dist-onefile/Yuhhhh.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Upload portable package (recommended)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Yuhhhh-Portable-Windows-x64
+          path: Yuhhhh-Portable-Windows-x64.zip
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
