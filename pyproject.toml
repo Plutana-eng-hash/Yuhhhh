@@ -5,14 +5,19 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "yuhhhh"
 version = "1.0.0"
-description = "Offline computer-vision video tracking demo with a futuristic HUD"
+description = "Live desktop computer-vision detection viewer and offline video tracker"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
   "ultralytics>=8.4.63",
   "opencv-python>=4.9.0",
   "numpy>=1.26.0",
+  "mss>=9.0.1",
+  "Pillow>=10.0.0",
 ]
+
+[project.optional-dependencies]
+build = ["pyinstaller>=6.10,<7"]
 
 [project.scripts]
 yuhhhh = "yuhhhh.cli:main"
