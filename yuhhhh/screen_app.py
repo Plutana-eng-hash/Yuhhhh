@@ -10,18 +10,13 @@ import numpy as np
 from PIL import Image, ImageTk
 
 
-# COCO-17 pose edges: each pair connects two predicted anatomical keypoints.
+# COCO-17 human body skeleton. Ultralytics pose keypoints are ordered:
+# nose, eyes, ears, shoulders, elbows, wrists, hips, knees, ankles.
 COCO_SKELETON = (
+    (0, 1), (0, 2), (1, 3), (2, 4),
     (5, 6), (5, 7), (7, 9), (6, 8), (8, 10),
-    (5, 11), (6, 12), (11, 12), (11, 13), (13, 15),
-    (12, 14), (14, 16), (0, 1), (0, 2), (1, 3),
-    (2, 4), (3, 5), (4, 6),
-)
-# Ultralytics Tiger-Pose 12-point layout: nose, head, withers, tail base,
-# hind-leg joints/paws, then front-leg wrists/paws.
-TIGER_SKELETON = (
-    (0, 1), (1, 2), (2, 3), (3, 4), (4, 5),
-    (3, 6), (6, 7), (2, 8), (8, 9), (2, 10), (10, 11),
+    (5, 11), (6, 12), (11, 12),
+    (11, 13), (13, 15), (12, 14), (14, 16),
 )
 
 
@@ -47,7 +42,7 @@ def draw_pose_overlay(frame, result, confidence_threshold: float = 0.25):
             score = float(scores[person_index, joint_index]) if scores is not None else 1.0
             ok = score >= confidence_threshold and np.isfinite(x) and np.isfinite(y)
             visible.append(ok and 0 <= x < width and 0 <= y < height)
-        skeleton = COCO_SKELETON if count == 17 else TIGER_SKELETON if count == 12 else ()
+        skeleton = COCO_SKELETON if count == 17 else ()
         if skeleton:
             for a, b in skeleton:
                 if visible[a] and visible[b]:
