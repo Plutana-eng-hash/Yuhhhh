@@ -31,7 +31,7 @@ static HMODULE precisionModule=nullptr;static const PoseModuleConfig* precisionC
 static int inputSize=S,maxPeople=12;static float personThreshold=.32f,jointThreshold=.25f;
 static std::mutex captureLock;static cv::Mat latestCapture;static uint64_t captureSequence=0;
 static std::atomic<bool> live{true}; static std::mutex frameLock,statusLock;
-static cv::Mat displayFrame,underlayFrame; static std::vector<Pose> displayPoses; static std::wstring status=L"Starting…"; static std::atomic<int> latency{0}; static HWND wnd=nullptr;
+static cv::Mat displayFrame,underlayFrame; static std::vector<Pose> displayPoses; static std::wstring status=L"Starting…"; static std::atomic<int> latency{0},inferFps{0}; static HWND wnd=nullptr;
 
 static void setStatus(const std::wstring&s){{std::lock_guard<std::mutex>g(statusLock);status=s;}if(wnd)PostMessageW(wnd,WM_APP+1,0,0);}
 static std::wstring getStatus(){std::lock_guard<std::mutex>g(statusLock);return status;}
@@ -144,8 +144,12 @@ static void drawPreview(cv::Mat&im,const std::vector<Pose>&poses,float sx,float 
   cv::putText(im,tag,{labelX,labelY},cv::FONT_HERSHEY_SIMPLEX,.38,cv::Scalar(0,0,0),3,cv::LINE_AA);
   cv::putText(im,tag,{labelX,labelY},cv::FONT_HERSHEY_SIMPLEX,.38,cv::Scalar(255,255,255),1,cv::LINE_AA);
  }
- cv::putText(im,"PEOPLE: "+std::to_string(poses.size()),{7,17},cv::FONT_HERSHEY_SIMPLEX,.42,cv::Scalar(0,0,0),2,cv::LINE_AA);
- cv::putText(im,"PEOPLE: "+std::to_string(poses.size()),{7,17},cv::FONT_HERSHEY_SIMPLEX,.42,cv::Scalar(65,245,100),1,cv::LINE_AA);
+ char perf[96];std::snprintf(perf,sizeof(perf),"FPS: %d  INFER: %d ms",inferFps.load(),latency.load());
+ cv::putText(im,perf,{7,17},cv::FONT_HERSHEY_SIMPLEX,.42,cv::Scalar(0,0,0),2,cv::LINE_AA);
+ cv::putText(im,perf,{7,17},cv::FONT_HERSHEY_SIMPLEX,.42,cv::Scalar(65,245,100),1,cv::LINE_AA);
+ char people[48];std::snprintf(people,sizeof(people),"PEOPLE: %zu",poses.size());
+ cv::putText(im,people,{7,35},cv::FONT_HERSHEY_SIMPLEX,.38,cv::Scalar(0,0,0),2,cv::LINE_AA);
+ cv::putText(im,people,{7,35},cv::FONT_HERSHEY_SIMPLEX,.38,cv::Scalar(65,245,100),1,cv::LINE_AA);
 }
 static void captureWorker(){
  while(live){auto t=std::chrono::steady_clock::now();cv::Mat f=capture();if(!f.empty()){std::lock_guard<std::mutex>g(captureLock);latestCapture=std::move(f);++captureSequence;}
@@ -197,11 +201,14 @@ static void worker(){
   cv::Mat warm(inputSize,inputSize,CV_8UC3,cv::Scalar(114,114,114));
   (void)runPose(*session,warm);
   setStatus(gpuActive?L"Live • DirectML GPU acceleration":L"Live • ONNX Runtime CPU fallback");
-  uint64_t seen=0;
+  uint64_t seen=0;int completed=0;auto fpsWindow=std::chrono::steady_clock::now();
   while(live){cv::Mat f;uint64_t seq=0;{std::lock_guard<std::mutex>g(captureLock);seq=captureSequence;if(seq!=seen&&!latestCapture.empty())f=latestCapture.clone();}
    if(f.empty()){std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;}
    seen=seq;auto t=std::chrono::steady_clock::now();auto poses=smoothPoses(runPose(*session,f));
    latency=(int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-t).count();
+   ++completed;auto now=std::chrono::steady_clock::now();if(now-fpsWindow>=std::chrono::seconds(1)){
+    inferFps=completed;completed=0;fpsWindow=now;
+   }
    {std::lock_guard<std::mutex>g(frameLock);displayFrame=std::move(f);displayPoses=std::move(poses);}
    if(wnd)InvalidateRect(wnd,nullptr,FALSE);
   }
