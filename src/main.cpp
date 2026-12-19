@@ -67,13 +67,23 @@ static void worker(){
  while(live){auto t=std::chrono::steady_clock::now();cv::Mat f=capture();if(f.empty()){std::this_thread::sleep_for(std::chrono::milliseconds(100));continue;}auto poses=runPose(net,f);draw(f,poses);latency=(int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-t).count();{std::lock_guard<std::mutex>g(frameLock);displayFrame=std::move(f);}if(latency<40)std::this_thread::sleep_for(std::chrono::milliseconds(40-latency));if(wnd)InvalidateRect(wnd,nullptr,FALSE);}
  }catch(const cv::Exception&e){std::wstring s(e.what(),e.what()+strlen(e.what()));setStatus(L"Vision error: "+s);}catch(...){setStatus(L"Unexpected native error");}}
 static void paint(HWND h,HDC dc){
- RECT rc;GetClientRect(h,&rc);HBRUSH bg=CreateSolidBrush(RGB(8,13,20));FillRect(dc,&rc,bg);DeleteObject(bg);RECT hd{0,0,rc.right,52};HBRUSH hb=CreateSolidBrush(RGB(17,29,43));FillRect(dc,&hd,hb);DeleteObject(hb);
- SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(85,205,255));HFONT f=CreateFontW(20,0,0,0,FW_BOLD,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");auto old=(HFONT)SelectObject(dc,f);TextOutW(dc,18,15,L"YUHHHH  /  HUMAN POSE",21);SelectObject(dc,old);DeleteObject(f);
- auto s=getStatus()+L"   |   "+std::to_wstring(latency.load())+L" ms";SetTextColor(dc,RGB(190,205,220));TextOutW(dc,std::max(18,(int)rc.right-(int)s.size()*8-20),18,s.c_str(),(int)s.size());
+ RECT rc{};GetClientRect(h,&rc);
+ HBRUSH bg=CreateSolidBrush(RGB(8,13,20));FillRect(dc,&rc,bg);DeleteObject(bg);
  cv::Mat frame;{std::lock_guard<std::mutex>g(frameLock);if(!displayFrame.empty())frame=displayFrame.clone();}
- RECT v{12,64,rc.right-12,rc.bottom-12};if(frame.empty()){SetTextColor(dc,RGB(150,170,190));TextOutW(dc,30,90,L"Waiting for live screen frames…",32);return;}
- double z=std::min((v.right-v.left)/(double)frame.cols,(v.bottom-v.top)/(double)frame.rows);int w=(int)(frame.cols*z),hh=(int)(frame.rows*z),x=v.left+(v.right-v.left-w)/2,y=v.top+(v.bottom-v.top-hh)/2;
- BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=frame.cols;bi.bmiHeader.biHeight=-frame.rows;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=24;bi.bmiHeader.biCompression=BI_RGB;StretchDIBits(dc,x,y,w,hh,0,0,frame.cols,frame.rows,frame.data,&bi,DIB_RGB_COLORS,SRCCOPY);
+ RECT box{12,12,rc.right-12,rc.bottom-12};
+ if(box.right<=box.left||box.bottom<=box.top)return;
+ if(frame.empty()){
+  SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(190,205,220));
+  const wchar_t* msg=L"Waiting for screen…";TextOutW(dc,24,24,msg,(int)wcslen(msg));return;
+ }
+ double scale=std::min((box.right-box.left-4)/(double)frame.cols,(box.bottom-box.top-4)/(double)frame.rows);
+ int dw=std::max(1,(int)std::lround(frame.cols*scale)),dh=std::max(1,(int)std::lround(frame.rows*scale));
+ int dx=box.left+(box.right-box.left-dw)/2,dy=box.top+(box.bottom-box.top-dh)/2;
+ int stride=(frame.cols*3+3)&~3;std::vector<unsigned char> dib((size_t)stride*frame.rows,0);
+ for(int y=0;y<frame.rows;y++)memcpy(dib.data()+(size_t)y*stride,frame.ptr(y),(size_t)frame.cols*3);
+ BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=frame.cols;bi.bmiHeader.biHeight=-frame.rows;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=24;bi.bmiHeader.biCompression=BI_RGB;
+ StretchDIBits(dc,dx,dy,dw,dh,0,0,frame.cols,frame.rows,dib.data(),&bi,DIB_RGB_COLORS,SRCCOPY);
+ HPEN pen=CreatePen(PS_SOLID,2,RGB(70,190,220));HGDIOBJ op=SelectObject(dc,pen);HGDIOBJ ob=SelectObject(dc,GetStockObject(HOLLOW_BRUSH));Rectangle(dc,dx-1,dy-1,dx+dw+1,dy+dh+1);SelectObject(dc,ob);SelectObject(dc,op);DeleteObject(pen);
 }
 static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){if(m==WM_PAINT){PAINTSTRUCT p;HDC d=BeginPaint(h,&p);paint(h,d);EndPaint(h,&p);return 0;}if(m==WM_ERASEBKGND)return 1;if(m==WM_APP+1){InvalidateRect(h,nullptr,FALSE);return 0;}if(m==WM_DESTROY){live=false;PostQuitMessage(0);return 0;}return DefWindowProcW(h,m,w,l);}
 int WINAPI wWinMain(HINSTANCE i,HINSTANCE,PWSTR,int show){SetProcessDPIAware();WNDCLASSEXW c{sizeof(c)};c.lpfnWndProc=proc;c.hInstance=i;c.hCursor=LoadCursor(nullptr,IDC_ARROW);c.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);c.lpszClassName=L"YuhhhhNative";RegisterClassExW(&c);wnd=CreateWindowExW(0,c.lpszClassName,L"Yuhhhh — Native Human Pose",WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,1200,780,nullptr,nullptr,i,nullptr);if(!wnd)return 1;ShowWindow(wnd,show);UpdateWindow(wnd);std::thread t(worker);MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}live=false;if(t.joinable())t.join();return 0;}
