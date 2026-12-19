@@ -222,7 +222,7 @@ static std::vector<Pose> smoothPoses(const std::vector<Pose>&in){
 }
 static void worker(){
  try{
-  auto dir=exeDir();fs::path model=dir/L"yolo26s-pose.onnx";
+  auto dir=exeDir();fs::path model=dir/L"fortnite-pose.onnx";\n  if(!fs::exists(model)||fs::file_size(model)<1000000){model=dir/L"yolo26s-pose.onnx";setStatus(L"Fortnite pose model not found — using general pose model…");}else{setStatus(L"Loading Fortnite-trained pose model…");}
   if(!getModel(model,DEFAULT_MODEL_URL)){setStatus(L"Pose model download failed — check internet.");return;}
   Ort::Env env(ORT_LOGGING_LEVEL_WARNING,"Yuhhhh");
   Ort::SessionOptions gpuOptions;gpuOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
