@@ -19,9 +19,6 @@ on:
         default: "512"
         type: choice
         options: ["512", "640"]
-  push:
-    branches: [main]
-    paths: ["training/train_pose.py", ".github/workflows/train-pose-model.yml"]
 
 permissions:
   contents: read
@@ -44,7 +41,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: pip
       - name: Install CPU training dependencies
         run: |
           python -m pip install --upgrade pip
