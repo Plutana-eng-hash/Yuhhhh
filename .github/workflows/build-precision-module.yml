@@ -1,0 +1,44 @@
+name: Build Optional Precision Pose Module
+on:
+  push:
+    branches: [main]
+    paths: ["module/**", ".github/workflows/build-precision-module.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: precision-module-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build-module:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile optional native precision module
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package | Out-Null
+          cl.exe /nologo /LD /O2 /EHsc /W4 module/precision_module.cpp /link /OUT:package/YuhhhhPosePrecision.dll
+          if (!(Test-Path "package/YuhhhhPosePrecision.dll")) { throw "Precision module DLL was not created." }
+      - name: Download higher-capacity YOLO26s pose model
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://huggingface.co/prithivMLmods/YOLO26-ONNX/resolve/1079a1c407c945f7af2c7cf8fa30e3bcfba518b5/yolo26s-pose/yolo26s-pose.onnx" -OutFile "package/yolo26s-pose.onnx"
+          if ((Get-Item "package/yolo26s-pose.onnx").Length -lt 30000000) { throw "Precision model download is incomplete." }
+      - name: Add opt-in instructions
+        shell: pwsh
+        run: |
+          @"
+          OPTIONAL PRECISION MODULE
+          Copy YuhhhhPosePrecision.dll and yolo26s-pose.onnx beside Yuhhhh.exe.
+          To enable it, create an empty file named enable_precision_module.txt beside Yuhhhh.exe.
+          Delete that marker file to return to the default fast YOLO26n model.
+          The precision model uses more memory and CPU and may reduce FPS.
+          "@ | Set-Content package/README-PRECISION.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Yuhhhh-Optional-Precision-Module
+          path: package/*
+          if-no-files-found: error
+          retention-days: 30
