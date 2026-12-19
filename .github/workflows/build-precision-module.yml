@@ -33,9 +33,9 @@ jobs:
           @"
           OPTIONAL PRECISION MODULE
           Copy YuhhhhPosePrecision.dll and yolo26s-pose.onnx beside Yuhhhh.exe.
-          To enable it, create an empty file named enable_precision_module.txt beside Yuhhhh.exe.
-          Delete that marker file to return to the default fast YOLO26n model.
-          The precision model uses more memory and CPU and may reduce FPS.
+          To enable it, The DLL is detected automatically; no marker file is needed.
+          Move or delete the DLL and restart to return to the built-in YOLO26n profile.
+          ABI v2 tunes confidence, NMS overlap, track matching, joint/box smoothing, and maximum people. The larger model may use more memory and reduce FPS.
           "@ | Set-Content package/README-PRECISION.txt
       - uses: actions/upload-artifact@v4
         with:
