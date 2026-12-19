@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       epochs:
-        description: YOLO11m detector fine-tuning epochs
+        description: YOLO11m detector fine-tuning epochs (use 30+ for stronger results)
         required: true
-        default: "10"
+        default: "30"
         type: string
       classifier_epochs:
         description: Character rarity classifier epochs
@@ -35,7 +35,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
       ROBOFLOW_API_KEY: ${{ secrets.ROBOFLOW_API_KEY }}
     steps:
       - uses: actions/checkout@v4
@@ -49,7 +48,6 @@ jobs:
           python -m pip install ultralytics huggingface_hub datasets roboflow
       - name: Verify credentials and training device
         run: |
-          test -n "$HF_TOKEN" || (echo "::error::Add HF_TOKEN after accepting the gated Hugging Face model conditions." && exit 1)
           test -n "$ROBOFLOW_API_KEY" || (echo "::error::Add ROBOFLOW_API_KEY from Roboflow." && exit 1)
           python -c "import torch; print('CUDA:', torch.cuda.is_available()); print('Training device:', 'CUDA' if torch.cuda.is_available() else 'CPU')"
           df -h
