@@ -12,6 +12,7 @@ target_include_directories(Yuhhhh PRIVATE ${OpenCV_INCLUDE_DIRS} "${ONNXRUNTIME_
 target_link_libraries(Yuhhhh PRIVATE ${OpenCV_LIBS} "${ONNXRUNTIME_ROOT}/runtimes/win-x64/native/onnxruntime.lib" user32 gdi32 wininet)
 target_compile_definitions(Yuhhhh PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 if(MSVC)
- target_compile_options(Yuhhhh PRIVATE /O2 /Ob2 /Oi /Ot /GL /W4 /permissive-)
- target_link_options(Yuhhhh PRIVATE /LTCG /OPT:REF /OPT:ICF)
+ target_compile_options(Yuhhhh PRIVATE /O2 /Ob2 /Oi /Ot /W4 /permissive-)
+ # Skip whole-program LTCG: this is a small single-TU app and LTCG slows CI linking.
+ target_link_options(Yuhhhh PRIVATE /OPT:REF /OPT:ICF)
 endif()
