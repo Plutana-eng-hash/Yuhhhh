@@ -1,0 +1,80 @@
+name: Train Fortnite Detection Models
+on:
+  workflow_dispatch:
+    inputs:
+      epochs:
+        description: YOLO11m detector fine-tuning epochs
+        required: true
+        default: "10"
+        type: string
+      classifier_epochs:
+        description: Character rarity classifier epochs
+        required: true
+        default: "20"
+        type: string
+      imgsz:
+        description: Detector training image size
+        required: true
+        default: "640"
+        type: choice
+        options: ["512", "640"]
+      batch:
+        description: Batch size (CPU automatically caps at 4)
+        required: true
+        default: "4"
+        type: string
+  push:
+    branches: [main]
+    paths: ["training/train_fortnite_models.py", ".github/workflows/train-fortnite-models.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: yuhhhh-fortnite-training
+  cancel-in-progress: false
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      ROBOFLOW_API_KEY: ${{ secrets.ROBOFLOW_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install CPU-capable training stack
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install ultralytics huggingface_hub datasets roboflow
+      - name: Verify credentials and training device
+        run: |
+          test -n "$HF_TOKEN" || (echo "::error::Add HF_TOKEN after accepting the gated Hugging Face model conditions." && exit 1)
+          test -n "$ROBOFLOW_API_KEY" || (echo "::error::Add ROBOFLOW_API_KEY from Roboflow." && exit 1)
+          python -c "import torch; print('CUDA:', torch.cuda.is_available()); print('Training device:', 'CUDA' if torch.cuda.is_available() else 'CPU')"
+          df -h
+      - name: Train detector and character classifier
+        run: |
+          python training/train_fortnite_models.py \
+            --epochs "${{ inputs.epochs || '10' }}" \
+            --classifier-epochs "${{ inputs.classifier_epochs || '20' }}" \
+            --imgsz "${{ inputs.imgsz || '640' }}" \
+            --batch "${{ inputs.batch || '4' }}" \
+            --device auto --workers 2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Yuhhhh-Fortnite-Models
+          path: |
+            fortnite-training-output/fortnite-yolo11m.onnx
+            fortnite-training-output/fortnite-yolo11m-best.pt
+            fortnite-training-output/fortnite-character-rarity.onnx
+            fortnite-training-output/fortnite-character-rarity-best.pt
+            fortnite-training-output/metrics.json
+            fortnite-training-output/detect-runs/fortnite-yolo11m/
+            fortnite-training-output/classify-runs/character-rarity/
+          if-no-files-found: error
+          retention-days: 30
