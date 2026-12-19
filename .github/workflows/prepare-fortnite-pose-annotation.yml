@@ -20,7 +20,7 @@ jobs:
       - name: Download the complete Roboflow YOLO export
         run: |
           python -m pip install --upgrade pip
-          python -m pip install roboflow
+          python -m pip install roboflow pillow
           python - <<'PY'
           import os, shutil, zipfile
           from pathlib import Path
@@ -42,6 +42,18 @@ jobs:
                       z.write(p, Path("fortnite-dataset") / p.relative_to(dataset))
           print(f"Packaged {len(images)} images from {dataset}; archive bytes={out.stat().st_size}")
           PY
+      - name: Create compact visual review sheets
+        run: |
+          DATASET_DIR="$(find . -maxdepth 3 -name data.yaml -printf '%h\\n' | head -n 1)"
+          test -n "$DATASET_DIR"
+          python training/create_fortnite_review_sheets.py --dataset-root "$DATASET_DIR" --output fortnite-review-preview --samples-per-split 32
+      - name: Upload compact review preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: Yuhhhh-Fortnite-Pose-Review-Preview
+          path: fortnite-review-preview/
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload dataset archive
         uses: actions/upload-artifact@v4
         with:
