@@ -57,3 +57,13 @@ Sources:
 - OCHuman dataset and annotation notes: https://github.com/liruilong940607/ochumanapi
 
 Review each dataset's terms and the upstream Ultralytics AGPL-3.0 terms before training or redistribution. The current DLL does not train a model or silently upload desktop captures; it only selects the local ONNX model and inference settings.
+
+## Fine-tuning on real pose images
+
+A manual **Train Fine-Tuned Human Pose Model** workflow is included. It downloads the official COCO-Pose dataset through Ultralytics, fine-tunes the pretrained YOLO26s-pose checkpoint, validates on the dataset validation split, exports ONNX, and publishes the model plus metrics as a GitHub Actions artifact.
+
+**Training needs an NVIDIA CUDA GPU.** The workflow intentionally targets a GPU-enabled self-hosted GitHub Actions runner (`self-hosted`, `linux`, `x64`, `gpu`); ordinary GitHub-hosted runners do not provide a CUDA GPU, and running a 20+ GB dataset training job on CPU would be impractically slow. Once a GPU runner is connected to this repository, run Actions → Train Fine-Tuned Human Pose Model. The training script checks CUDA before training and fails clearly if no GPU is available.
+
+The resulting `yolo26s-pose.onnx` has the filename expected by the optional precision profile. Replace the stock `yolo26s-pose.onnx` beside Yuhhhh.exe with this trained file to test it; keep the original as a backup. Compare the generated `metrics.json` against the baseline before deciding whether to use it.
+
+**Important domain limitation:** COCO contains real-world photographs. It improves general human-pose capability but does not guarantee better recognition of stylized or game-rendered characters. For that, collect permitted screenshots from the target visual domain and annotate the same 17 joints (including visibility), then add a separately held-out validation set. Never use unannotated images as if they were pose labels. Review the COCO and Ultralytics AGPL-3.0 terms before redistributing trained weights.
