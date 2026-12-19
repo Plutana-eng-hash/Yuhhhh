@@ -1,0 +1,88 @@
+name: Train Fortnite Pose Module (Model-Assisted Dataset)
+on:
+  workflow_dispatch:
+    inputs:
+      epochs:
+        description: Fine-tuning epochs
+        required: true
+        default: "15"
+        type: string
+      confidence:
+        description: Teacher detection confidence threshold
+        required: true
+        default: "0.45"
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: yuhhhh-fortnite-pose-pseudo-training
+  cancel-in-progress: false
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      ROBOFLOW_API_KEY: ${{ secrets.ROBOFLOW_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install training dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install ultralytics roboflow pyyaml
+      - name: Download Fortnite images
+        run: |
+          python - <<'PY'
+          import os
+          from roboflow import Roboflow
+          key = os.environ.get("ROBOFLOW_API_KEY", "").strip()
+          if not key:
+              raise SystemExit("Missing repository Actions secret ROBOFLOW_API_KEY")
+          location = Roboflow(api_key=key).workspace("gh2stware-x-aimhub").project("fortnite-z7hzn").version(1).download("yolov11").location
+          print(f"Dataset downloaded to {location}")
+          with open("dataset-location.txt", "w", encoding="utf-8") as f:
+              f.write(location)
+          PY
+      - name: Generate conservative teacher pose labels
+        run: |
+          DATASET_DIR="$(cat dataset-location.txt)"
+          python training/create_fortnite_pseudo_pose.py --source "$DATASET_DIR" --output fortnite-pseudo-pose --confidence "${{ inputs.confidence || '0.45' }}" --joint-confidence 0.35 --imgsz 640 --device cpu
+      - name: Fine-tune Fortnite pose model
+        run: |
+          yolo pose train model=yolo26s-pose.pt data=fortnite-pseudo-pose/data.yaml epochs=${{ inputs.epochs || '15' }} imgsz=640 batch=4 workers=2 device=cpu patience=5 cache=False amp=False seed=71 deterministic=True project=fortnite-pose-runs name=fortnite-pseudo-finetune
+      - name: Export and verify module model
+        run: |
+          python - <<'PY'
+          import json, shutil
+          from pathlib import Path
+          from ultralytics import YOLO
+          run = Path("fortnite-pose-runs/fortnite-pseudo-finetune/weights/best.pt")
+          if not run.is_file():
+              raise SystemExit(f"Trained checkpoint missing: {run}")
+          model = YOLO(str(run))
+          exported = Path(model.export(format="onnx", imgsz=640, opset=17, dynamic=False, simplify=False, device="cpu"))
+          if not exported.is_file() or exported.stat().st_size < 1_000_000:
+              raise SystemExit("ONNX export missing or unexpectedly small")
+          out = Path("fortnite-pose-module")
+          out.mkdir(exist_ok=True)
+          shutil.copy2(exported, out / "fortnite-pose.onnx")
+          shutil.copy2(run, out / "fortnite-pose-best.pt")
+          report = {
+              "model": "YOLO26s-pose fine-tuned on Fortnite imagery",
+              "training": "teacher-generated pseudo-labels; not human-verified ground truth",
+              "pseudo_dataset": "fortnite-pseudo-pose/data.yaml",
+              "onnx_bytes": (out / "fortnite-pose.onnx").stat().st_size,
+              "deployment": "Place fortnite-pose.onnx beside Yuhhhh.exe; the EXE prefers it and falls back to yolo26s-pose.onnx."
+          }
+          (out / "TRAINING-NOTES.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+          print(json.dumps(report, indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Yuhhhh-Fortnite-Pose-Module
+          path: fortnite-pose-module/
+          if-no-files-found: error
+          retention-days: 30
