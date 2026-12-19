@@ -12,7 +12,6 @@ jobs:
     timeout-minutes: 350
     env:
       ROBOFLOW_API_KEY: ${{ secrets.ROBOFLOW_API_KEY }}
-      YOLO_CONFIG_DIR: ${{ runner.temp }}/ultralytics
       YOLO_VERBOSE: "true"
     steps:
       - name: Checkout repository
@@ -45,6 +44,8 @@ jobs:
           df -h
 
       - name: Train the 9,835-image Fortnite detector and export ONNX
+        env:
+          YOLO_CONFIG_DIR: ${{ runner.temp }}/ultralytics
         run: python training/train_fortnite_models.py --epochs 20 --imgsz 640 --batch 8 --device auto --workers 2
 
       - name: Verify model outputs
