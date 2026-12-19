@@ -61,9 +61,14 @@ def main() -> None:
                 continue
             row = [float(v) for v in box]
             for point in points:
-                x, y = float(point[0]), float(point[1])
+                # Ultralytics keypoints.data stores x/y in ORIGINAL IMAGE PIXELS.
+                # YOLO pose label files require normalized coordinates in [0, 1].
+                x_px, y_px = float(point[0]), float(point[1])
                 confidence = float(point[2]) if len(point) > 2 else 0.0
-                visibility = 2 if confidence >= args.joint_confidence else 0
+                x = x_px / max(float(width), 1.0)
+                y = y_px / max(float(height), 1.0)
+                in_frame = 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0
+                visibility = 2 if confidence >= args.joint_confidence and in_frame else 0
                 row.extend([x if visibility else 0.0, y if visibility else 0.0, visibility])
             rows.append("0 " + " ".join(f"{v:.6f}" if isinstance(v, float) else str(v) for v in row))
         if rows:
