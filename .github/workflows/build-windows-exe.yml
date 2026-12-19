@@ -52,7 +52,7 @@ jobs:
             vcpkg/downloads
             vcpkg/buildtrees
             vcpkg/packages
-          key: windows-opencv-dnn-minimal-${{ runner.os }}-2025.11.19-v1
+          key: windows-opencv-dnn-minimal-${{ runner.os }}-manifest-v2
 
       - name: Configure CMake
         run: cmake -S . -B build -A x64 -DCMAKE_TOOLCHAIN_FILE="vcpkg/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
@@ -78,7 +78,7 @@ jobs:
           New-Item -ItemType Directory -Force package | Out-Null
           Copy-Item build/Release/Yuhhhh.exe package/
           Copy-Item build/Release/yolo26n-pose.onnx package/
-          $dlls = Get-ChildItem "vcpkg/installed/x64-windows/bin/*.dll"
+          $dlls = Get-ChildItem "vcpkg_installed/x64-windows/bin/*.dll"
           if (!$dlls) { throw "OpenCV runtime DLLs were not found in the vcpkg install." }
           $dlls | Copy-Item -Destination package/
           Compress-Archive package/* Yuhhhh-Native-Windows-x64.zip -CompressionLevel Fastest
