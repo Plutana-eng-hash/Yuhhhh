@@ -83,15 +83,14 @@ The workflow also downloads **gh2stware x aimhub's Fortnite dataset v1** (9,835 
 
 It trains a second detector separately and exports `fortnite-skin-detector.onnx` plus its `.pt` weights. This dataset has one `fortnite skin detector` class, so it is deliberately **not merged** with the Horia dataset's head/player labels. The Roboflow version page lists 20,664 train, 1,967 validation, and 980 test exported samples; those split totals include generated/augmented export samples and should not be described as 23,611 unique source images.
 
-Both detector outputs are included in the workflow artifact. They are bounding-box models, not pose/keypoint models, and the current native EXE still needs an integration change before it can load either detector.
+Both detector outputs are included in the workflow artifact. They are bounding-box models, not pose/keypoint models. The native EXE now supports the 9,835-image detector as an optional sidecar: after training, download `Yuhhhh-Fortnite-Models`, extract `fortnite-skin-detector.onnx`, and place it in the same folder as `Yuhhhh.exe`. Restart the app; it automatically loads the sidecar and draws orange Fortnite detection boxes. It continues to use the human-pose model for skeleton joints. The separate `fortnite-yolo11m.onnx` head/player detector is also published, but is not auto-loaded by the current EXE.
 
 ### Required repository Actions secrets
 
-Before running the Fortnite workflow, add:
-- `HF_TOKEN`: a Hugging Face access token for an account that has accepted the gated `jparedesDS/fortnite-yolo11m` model conditions.
-- `ROBOFLOW_API_KEY`: a Roboflow API key that can download version 1 of the Horia Cobzaru dataset.
+Before running the Fortnite workflow, add one repository Actions secret:
+- `ROBOFLOW_API_KEY`: a Roboflow API key that can download both public dataset versions.
 
-Then run **Actions → Train Fortnite Detection Models**. The workflow auto-selects CUDA if present and falls back to CPU; CPU training may take substantially longer. It publishes `Yuhhhh-Fortnite-Models` with detector and rarity-classifier ONNX/weights plus validation metrics. The workflow is manual-only so missing credentials do not create failing runs on every push.
+The workflow uses the public Ultralytics `yolo11m.pt` pretrained checkpoint, so the 9,835-image training run does not require a gated Hugging Face token. Run **Actions → Train Fortnite Detection Models**. It auto-selects CUDA if available and otherwise uses CPU; CPU training can take several hours. It publishes `Yuhhhh-Fortnite-Models` with ONNX/weights and validation metrics. The workflow is manual-only.
 
 **Important integration boundary:** these Fortnite sources provide object boxes or image-level character metadata, not the 17 COCO body-joint coordinates that the existing live skeleton renderer requires. The new models are separate training artifacts; the current native EXE does not yet load them. A player/head detector can improve Fortnite-specific localization, but drawing anatomically meaningful joints still requires Fortnite screenshots annotated with the same 17 keypoints and a compatible pose model. Do not replace `yolo26n-pose.onnx` with the detector ONNX—the tensor layouts and tasks differ.
 
