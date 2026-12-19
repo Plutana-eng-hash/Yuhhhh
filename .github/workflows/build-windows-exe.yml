@@ -7,81 +7,85 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: native-windows-exe-${{ github.ref }}
+  group: native-windows-exe-fast-\${{ github.ref }}
   cancel-in-progress: true
 jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
     steps:
       - uses: actions/checkout@v4
-
       - name: Checkout pinned vcpkg
         uses: actions/checkout@v4
         with:
           repository: microsoft/vcpkg
           ref: 27c5bb0a5135fc82649f2634cf0488342fd3b058
           path: vcpkg
-
-      - name: Restore OpenCV dependency cache
+      - name: Restore compiled dependency cache
         uses: actions/cache/restore@v4
         with:
           path: |
             vcpkg_installed
             vcpkg/downloads
-            vcpkg/buildtrees
-            vcpkg/packages
-          key: windows-opencv-core-imgproc-${{ runner.os }}-manifest-v2
+          key: windows-opencv-\${{ runner.os }}-\${{ hashFiles('vcpkg.json') }}-v3
           restore-keys: |
-            windows-opencv-core-imgproc-${{ runner.os }}-
-
-      - name: Bootstrap vcpkg and install OpenCV image-processing dependencies
+            windows-opencv-\${{ runner.os }}-
+      - name: Bootstrap vcpkg and install OpenCV dependencies
         shell: pwsh
         env:
           VCPKG_MAX_CONCURRENCY: 8
         run: |
-          .\\vcpkg\\bootstrap-vcpkg.bat -disableMetrics
-          .\\vcpkg\\vcpkg.exe install --triplet=x64-windows
-
-      - name: Save OpenCV dependency cache
-        if: always()
+          .\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+          .\vcpkg\vcpkg.exe install --triplet=x64-windows --x-install-root="$env:GITHUB_WORKSPACE/vcpkg_installed"
+      - name: Save compiled dependency cache
+        if: success()
         uses: actions/cache/save@v4
         with:
           path: |
             vcpkg_installed
             vcpkg/downloads
-            vcpkg/buildtrees
-            vcpkg/packages
-          key: windows-opencv-core-imgproc-${{ runner.os }}-manifest-v2
-
-      - name: Download ONNX Runtime DirectML
+          key: windows-opencv-\${{ runner.os }}-\${{ hashFiles('vcpkg.json') }}-v3
+      - name: Restore ONNX Runtime and pose-model downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            onnxruntime
+            directml
+            yolo26s-pose.onnx
+          key: windows-ml-runtime-ort1244-dml1154-pose-v1
+      - name: Download ONNX Runtime DirectML when cache is empty
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime.DirectML/1.24.4" -OutFile "ort.nupkg"
-          Expand-Archive "ort.nupkg" -DestinationPath "onnxruntime"
+          if (!(Test-Path "onnxruntime/runtimes/win-x64/native/onnxruntime.lib")) {
+            Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime.DirectML/1.24.4" -OutFile "ort.nupkg"
+            Expand-Archive "ort.nupkg" -DestinationPath "onnxruntime"
+          }
           if (!(Test-Path "onnxruntime/runtimes/win-x64/native/onnxruntime.lib")) { throw "ONNX Runtime import library missing." }
-          Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.AI.DirectML/1.15.4" -OutFile "directml.nupkg"
-          Expand-Archive "directml.nupkg" -DestinationPath "directml"
+          if (!(Test-Path "directml/bin/x64-win/DirectML.dll")) {
+            Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.AI.DirectML/1.15.4" -OutFile "directml.nupkg"
+            Expand-Archive "directml.nupkg" -DestinationPath "directml"
+          }
           if (!(Test-Path "directml/bin/x64-win/DirectML.dll")) { throw "DirectML runtime missing." }
-
       - name: Configure CMake
-        run: cmake -S . -B build -A x64 -DCMAKE_TOOLCHAIN_FILE="vcpkg/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows -DONNXRUNTIME_ROOT="${{ github.workspace }}/onnxruntime"
-
+        run: cmake -S . -B build -A x64 -DCMAKE_TOOLCHAIN_FILE="vcpkg/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows -DONNXRUNTIME_ROOT="\${{ github.workspace }}/onnxruntime" -DVCPKG_INSTALLED_DIR="\${{ github.workspace }}/vcpkg_installed"
       - name: Compile optimized Release EXE
-        run: cmake --build build --config Release --parallel 4
-
-      - name: Download human pose model
+        run: cmake --build build --config Release --parallel 8
+      - name: Download human pose model when cache is empty
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri "https://huggingface.co/prithivMLmods/YOLO26-ONNX/resolve/1079a1c407c945f7af2c7cf8fa30e3bcfba518b5/yolo26s-pose/yolo26s-pose.onnx" -OutFile "build/Release/yolo26s-pose.onnx"
-          if ((Get-Item "build/Release/yolo26s-pose.onnx").Length -lt 30000000) { throw "Downloaded pose model is incomplete or unexpectedly small." }
-
+          if (!(Test-Path "yolo26s-pose.onnx") -or (Get-Item "yolo26s-pose.onnx").Length -lt 30000000) {
+            Invoke-WebRequest -Uri "https://huggingface.co/prithivMLmods/YOLO26-ONNX/resolve/1079a1c407c945f7af2c7cf8fa30e3bcfba518b5/yolo26s-pose/yolo26s-pose.onnx" -OutFile "yolo26s-pose.onnx"
+          }
+          if ((Get-Item "yolo26s-pose.onnx").Length -lt 30000000) { throw "Downloaded pose model is incomplete or unexpectedly small." }
+          New-Item -ItemType Directory -Force build/Release | Out-Null
+          Copy-Item yolo26s-pose.onnx build/Release/yolo26s-pose.onnx -Force
       - name: Verify output
         shell: pwsh
         run: |
           if (!(Test-Path "build/Release/Yuhhhh.exe")) { throw "Yuhhhh.exe missing" }
           if (!(Test-Path "build/Release/yolo26s-pose.onnx")) { throw "Pose model missing" }
-
       - name: Package application
         shell: pwsh
         run: |
@@ -95,7 +99,6 @@ jobs:
           if (!$dlls) { throw "OpenCV runtime DLLs were not found in the vcpkg install." }
           $dlls | Copy-Item -Destination package/
           Compress-Archive package/* Yuhhhh-Native-Windows-x64.zip -CompressionLevel Fastest
-
       - uses: actions/upload-artifact@v4
         with:
           name: Yuhhhh-Native-Windows-x64
