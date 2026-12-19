@@ -44,7 +44,7 @@ def main() -> None:
         candidates[split].append(image)
 
     rng = random.Random(71)
-    limits = {"train": args.max_train_images, "val": args.max_val_images, "test": 0}
+    limits = {"train": args.max_train_images, "val": args.max_val_images, "test": 300}
     images_by_split = {}
     for split, items in candidates.items():
         items.sort()
@@ -57,7 +57,7 @@ def main() -> None:
     if len(candidates["train"]) + len(candidates["val"]) < 9000:
         raise SystemExit(f"Expected at least 9,000 source images, found {sum(map(len, candidates.values()))}")
     if len(images_by_split["train"]) < 100 or len(images_by_split["val"]) < 30:
-        raise SystemExit(f"Too few images after sampling: {{k: len(v) for k, v in images_by_split.items()}}")
+        raise SystemExit(f"Too few images after sampling: { {k: len(v) for k, v in images_by_split.items()} }")
 
     for split in SPLIT_NAMES:
         (output / "images" / split).mkdir(parents=True, exist_ok=True)
