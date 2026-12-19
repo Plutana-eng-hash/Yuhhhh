@@ -22,7 +22,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   train:
-    runs-on: ubuntu-latest
+    # Set repository variable FORTNITE_GPU_RUNNER to the exact name of an enabled GPU larger runner.
+    # Without it, use the standard CPU runner (CUDA auto-detection safely falls back). 
+    runs-on: ${{ vars.FORTNITE_GPU_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 350
     env:
       ROBOFLOW_API_KEY: ${{ secrets.ROBOFLOW_API_KEY }}
@@ -34,7 +36,17 @@ jobs:
       - name: Install training dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          if nvidia-smi >/dev/null 2>&1; then
+            echo "GPU detected; installing CUDA 12.4 PyTorch wheels"
+            python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+            echo "TRAIN_DEVICE=0" >> "$GITHUB_ENV"
+            echo "TRAIN_BATCH=8" >> "$GITHUB_ENV"
+          else
+            echo "No NVIDIA GPU detected; using CPU PyTorch"
+            python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+            echo "TRAIN_DEVICE=cpu" >> "$GITHUB_ENV"
+            echo "TRAIN_BATCH=4" >> "$GITHUB_ENV"
+          fi
           python -m pip install ultralytics roboflow pyyaml
       - name: Download Fortnite images
         run: |
@@ -52,10 +64,10 @@ jobs:
       - name: Generate conservative teacher pose labels
         run: |
           DATASET_DIR="$(cat dataset-location.txt)"
-          python training/create_fortnite_pseudo_pose.py --source "$DATASET_DIR" --output fortnite-pseudo-pose --confidence "${{ inputs.confidence || '0.45' }}" --joint-confidence 0.35 --imgsz 640 --device cpu
+          python training/create_fortnite_pseudo_pose.py --source "$DATASET_DIR" --output fortnite-pseudo-pose --confidence "${{ inputs.confidence || '0.45' }}" --joint-confidence 0.35 --imgsz 640 --device "$TRAIN_DEVICE"
       - name: Fine-tune Fortnite pose model
         run: |
-          yolo pose train model=yolo26s-pose.pt data=fortnite-pseudo-pose/data.yaml epochs=${{ inputs.epochs || '15' }} imgsz=640 batch=4 workers=2 device=cpu patience=5 cache=False amp=False seed=71 deterministic=True project=fortnite-pose-runs name=fortnite-pseudo-finetune
+          yolo pose train model=yolo26s-pose.pt data=fortnite-pseudo-pose/data.yaml epochs=${{ inputs.epochs || '15' }} imgsz=640 batch=${TRAIN_BATCH} workers=2 device=${TRAIN_DEVICE} patience=5 cache=False amp=False seed=71 deterministic=True project=fortnite-pose-runs name=fortnite-pseudo-finetune
       - name: Export and verify module model
         run: |
           python - <<'PY'
