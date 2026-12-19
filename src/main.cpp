@@ -27,7 +27,7 @@ static constexpr const wchar_t* DEFAULT_MODEL_URL=L"https://huggingface.co/prith
 static const int EDGES[][2]={{5,6},{5,7},{7,9},{6,8},{8,10},{5,11},{6,12},{11,12},{11,13},{13,15},{12,14},{14,16},{0,1},{0,2},{1,3},{2,4}};
 struct Pose{cv::Rect box;cv::Point2f p[K];float c[K]{};float score=0.f;int track=0;};
 struct BoxDetection{cv::Rect box;float score=0.f;int classId=0;};
-static int inputSize=S,maxPeople=16;static float personThreshold=.27f,jointThreshold=.20f,nmsIou=.50f,trackingIou=.10f,jointSmoothing=.34f,boxSmoothing=.44f;
+static int inputSize=S,maxPeople=16;static float personThreshold=.15f,jointThreshold=.15f,nmsIou=.50f,trackingIou=.10f,jointSmoothing=.34f,boxSmoothing=.44f;
 static std::mutex captureLock;static cv::Mat latestCapture;static uint64_t captureSequence=0;
 static std::atomic<bool> live{true}; static std::mutex frameLock,statusLock;
 static cv::Mat displayFrame,underlayFrame; static std::vector<Pose> displayPoses; static std::vector<BoxDetection> displayDetections; static std::wstring status=L"Starting…"; static std::atomic<int> latency{0},inferFps{0}; static HWND wnd=nullptr;
@@ -78,18 +78,9 @@ static cv::Mat captureRaw(){
  return out;
 }
 static cv::Mat capture(){
- cv::Mat out=captureRaw();
- // Replace the app window area with the clean desktop captured before the app was shown.
- // This prevents self-detection without painting a black rectangle over the preview.
- if(!out.empty()&&!underlayFrame.empty()&&wnd){
-  RECT r{};if(GetWindowRect(wnd,&r)){
-   int x1=std::clamp((int)r.left,0,out.cols),y1=std::clamp((int)r.top,0,out.rows);
-   int x2=std::clamp((int)r.right,0,out.cols),y2=std::clamp((int)r.bottom,0,out.rows);
-   if(x2>x1&&y2>y1&&underlayFrame.size()==out.size())
-    underlayFrame(cv::Rect(x1,y1,x2-x1,y2-y1)).copyTo(out(cv::Rect(x1,y1,x2-x1,y2-y1)));
-  }
- }
- return out;
+ // Do not paste a stale startup screenshot over the app window: that created
+ // a bright frozen rectangle and trails when the window moved.
+ return captureRaw();
 }
 static float val(const cv::Mat&o,int r,int c,int rows,int cols){if(o.size[1]==rows&&o.size[2]==cols)return o.ptr<float>(0,r)[c];return o.ptr<float>(0,c)[r];}
 static float iou(const cv::Rect&a,const cv::Rect&b){
@@ -215,7 +206,7 @@ static void drawPreview(cv::Mat&im,const std::vector<Pose>&poses,const std::vect
   cv::putText(im,tag,{labelX,labelY},cv::FONT_HERSHEY_SIMPLEX,.38,cv::Scalar(255,255,255),1,cv::LINE_AA);
  }
  char perf[32];std::snprintf(perf,sizeof(perf),"FPS: %d",inferFps.load());
- cv::putText(im,perf,{7,19},cv::FONT_HERSHEY_SIMPLEX,.48,cv::Scalar(0,0,0),3,cv::LINE_AA);
+ cv::putText(im,perf,{7,16},cv::FONT_HERSHEY_SIMPLEX,.34,cv::Scalar(0,0,0),3,cv::LINE_AA);
  cv::putText(im,perf,{7,19},cv::FONT_HERSHEY_SIMPLEX,.48,cv::Scalar(65,245,100),1,cv::LINE_AA);
 }
 static void captureWorker(){
@@ -309,23 +300,36 @@ static void worker(){
  catch(...){setStatus(L"Unexpected native error");}
 }
 static void paint(HWND h,HDC dc){
- RECT rc{};GetClientRect(h,&rc);FillRect(dc,&rc,(HBRUSH)GetStockObject(BLACK_BRUSH));
+ RECT rc{};GetClientRect(h,&rc);int width=rc.right-rc.left,height=rc.bottom-rc.top;
+ if(width<=0||height<=0)return;
+ // Render off-screen and blit once. Painting directly to the window caused
+ // visible black/white flashes on every capture/inference invalidation.
+ HDC back=CreateCompatibleDC(dc);if(!back)return;
+ HBITMAP bitmap=CreateCompatibleBitmap(dc,width,height);if(!bitmap){DeleteDC(back);return;}
+ HGDIOBJ oldBitmap=SelectObject(back,bitmap);
+ FillRect(back,&rc,(HBRUSH)GetStockObject(BLACK_BRUSH));
  cv::Mat frame;std::vector<Pose> poses;std::vector<BoxDetection> detections;
  {std::lock_guard<std::mutex>g(frameLock);if(!displayFrame.empty())frame=displayFrame.clone();poses=displayPoses;detections=displayDetections;}
- RECT box{5,5,rc.right-5,rc.bottom-5};int bw=box.right-box.left,bh=box.bottom-box.top;
- if(frame.empty()){SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(220,230,240));const wchar_t*msg=L"Starting screen capture…";TextOutW(dc,12,12,msg,(int)wcslen(msg));return;}
- double scale=std::min(bw/(double)frame.cols,bh/(double)frame.rows);
- int dw=std::max(1,(int)std::lround(frame.cols*scale)),dh=std::max(1,(int)std::lround(frame.rows*scale));
- int dx=box.left+(bw-dw)/2,dy=box.top+(bh-dh)/2;
- cv::Mat view;cv::resize(frame,view,cv::Size(dw,dh),0,0,scale<1.0?cv::INTER_AREA:cv::INTER_CUBIC);
- drawPreview(view,poses,detections,(float)dw/frame.cols,(float)dh/frame.rows);
- int stride=(dw*3+3)&~3;std::vector<unsigned char>dib((size_t)stride*dh,0);
- for(int y=0;y<dh;y++)memcpy(dib.data()+(size_t)y*stride,view.ptr(y),(size_t)dw*3);
- BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=dw;bi.bmiHeader.biHeight=-dh;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=24;bi.bmiHeader.biCompression=BI_RGB;
- SetStretchBltMode(dc,HALFTONE);SetBrushOrgEx(dc,0,0,nullptr);
- StretchDIBits(dc,dx,dy,dw,dh,0,0,dw,dh,dib.data(),&bi,DIB_RGB_COLORS,SRCCOPY);
- HPEN pen=CreatePen(PS_SOLID,1,RGB(70,190,220));HGDIOBJ oldPen=SelectObject(dc,pen);HGDIOBJ oldBrush=SelectObject(dc,GetStockObject(HOLLOW_BRUSH));
- Rectangle(dc,dx-1,dy-1,dx+dw+1,dy+dh+1);SelectObject(dc,oldBrush);SelectObject(dc,oldPen);DeleteObject(pen);
+ RECT box{5,5,width-5,height-5};int bw=box.right-box.left,bh=box.bottom-box.top;
+ if(!frame.empty()&&bw>0&&bh>0){
+  double scale=std::min(bw/(double)frame.cols,bh/(double)frame.rows);
+  int dw=std::max(1,(int)std::lround(frame.cols*scale)),dh=std::max(1,(int)std::lround(frame.rows*scale));
+  int dx=box.left+(bw-dw)/2,dy=box.top+(bh-dh)/2;
+  cv::Mat view;cv::resize(frame,view,cv::Size(dw,dh),0,0,scale<1.0?cv::INTER_AREA:cv::INTER_CUBIC);
+  drawPreview(view,poses,detections,(float)dw/frame.cols,(float)dh/frame.rows);
+  int stride=(dw*3+3)&~3;std::vector<unsigned char>dib((size_t)stride*dh,0);
+  for(int y=0;y<dh;y++)memcpy(dib.data()+(size_t)y*stride,view.ptr(y),(size_t)dw*3);
+  BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=dw;bi.bmiHeader.biHeight=-dh;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=24;bi.bmiHeader.biCompression=BI_RGB;
+  SetStretchBltMode(back,HALFTONE);SetBrushOrgEx(back,0,0,nullptr);
+  StretchDIBits(back,dx,dy,dw,dh,0,0,dw,dh,dib.data(),&bi,DIB_RGB_COLORS,SRCCOPY);
+  HPEN pen=CreatePen(PS_SOLID,1,RGB(70,190,220));HGDIOBJ oldPen=SelectObject(back,pen);HGDIOBJ oldBrush=SelectObject(back,GetStockObject(HOLLOW_BRUSH));
+  Rectangle(back,dx-1,dy-1,dx+dw+1,dy+dh+1);SelectObject(back,oldBrush);SelectObject(back,oldPen);DeleteObject(pen);
+ }else{
+  SetBkMode(back,TRANSPARENT);SetTextColor(back,RGB(220,230,240));
+  const wchar_t*msg=L"Starting screen capture…";TextOutW(back,12,12,msg,(int)wcslen(msg));
+ }
+ BitBlt(dc,0,0,width,height,back,0,0,SRCCOPY);
+ SelectObject(back,oldBitmap);DeleteObject(bitmap);DeleteDC(back);
 }
 static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){if(m==WM_PAINT){PAINTSTRUCT p;HDC d=BeginPaint(h,&p);paint(h,d);EndPaint(h,&p);return 0;}if(m==WM_ERASEBKGND)return 1;if(m==WM_APP+1){InvalidateRect(h,nullptr,FALSE);return 0;}if(m==WM_DESTROY){live=false;PostQuitMessage(0);return 0;}return DefWindowProcW(h,m,w,l);}
 int WINAPI wWinMain(HINSTANCE i,HINSTANCE,PWSTR,int show){
@@ -336,7 +340,7 @@ int WINAPI wWinMain(HINSTANCE i,HINSTANCE,PWSTR,int show){
  WNDCLASSEXW c{sizeof(c)};c.lpfnWndProc=proc;c.hInstance=i;c.hCursor=LoadCursor(nullptr,IDC_ARROW);c.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);c.lpszClassName=L"YuhhhhNative";RegisterClassExW(&c);
  DWORD style=WS_OVERLAPPEDWINDOW;RECT wr{0,0,380,350};AdjustWindowRect(&wr,style,FALSE);
  wnd=CreateWindowExW(0,c.lpszClassName,L"Plt",style,CW_USEDEFAULT,CW_USEDEFAULT,wr.right-wr.left,wr.bottom-wr.top,nullptr,nullptr,i,nullptr);
- if(!wnd)return 1;ShowWindow(wnd,show);UpdateWindow(wnd);
+ if(!wnd)return 1;SetWindowDisplayAffinity(wnd,WDA_EXCLUDEFROMCAPTURE);ShowWindow(wnd,show);UpdateWindow(wnd);
  std::thread cap(captureWorker);std::thread infer(worker);MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
  live=false;if(cap.joinable())cap.join();if(infer.joinable())infer.join();return 0;
 }
