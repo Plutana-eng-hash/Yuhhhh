@@ -23,15 +23,11 @@
 
 namespace fs=std::filesystem;
 static constexpr int S=640, K=17;
-static constexpr const wchar_t* DEFAULT_MODEL_URL=L"https://huggingface.co/prithivMLmods/YOLO26-ONNX/resolve/main/yolo26n-pose/yolo26n-pose.onnx";
+static constexpr const wchar_t* DEFAULT_MODEL_URL=L"https://huggingface.co/prithivMLmods/YOLO26-ONNX/resolve/1079a1c407c945f7af2c7cf8fa30e3bcfba518b5/yolo26s-pose/yolo26s-pose.onnx";
 static const int EDGES[][2]={{5,6},{5,7},{7,9},{6,8},{8,10},{5,11},{6,12},{11,12},{11,13},{13,15},{12,14},{14,16},{0,1},{0,2},{1,3},{2,4}};
 struct Pose{cv::Rect box;cv::Point2f p[K];float c[K]{};float score=0.f;int track=0;};
 struct BoxDetection{cv::Rect box;float score=0.f;int classId=0;};
-struct PoseModuleConfig{uint32_t abi;const wchar_t* modelFile;const wchar_t* modelUrl;int inputSize;float personThreshold;float jointThreshold;int maxPeople;float nmsIou;float trackingIou;float jointSmoothing;float boxSmoothing;};
-using GetPoseModuleConfigFn=const PoseModuleConfig*(*)();
-static HMODULE precisionModule=nullptr;static const PoseModuleConfig* precisionConfig=nullptr;
-static const wchar_t* selectedModelUrl=DEFAULT_MODEL_URL;
-static int inputSize=S,maxPeople=12;static float personThreshold=.32f,jointThreshold=.25f,nmsIou=.45f,trackingIou=.12f,jointSmoothing=.38f,boxSmoothing=.48f;
+static int inputSize=S,maxPeople=16;static float personThreshold=.27f,jointThreshold=.20f,nmsIou=.50f,trackingIou=.10f,jointSmoothing=.34f,boxSmoothing=.44f;
 static std::mutex captureLock;static cv::Mat latestCapture;static uint64_t captureSequence=0;
 static std::atomic<bool> live{true}; static std::mutex frameLock,statusLock;
 static cv::Mat displayFrame,underlayFrame; static std::vector<Pose> displayPoses; static std::vector<BoxDetection> displayDetections; static std::wstring status=L"Starting…"; static std::atomic<int> latency{0},inferFps{0}; static HWND wnd=nullptr;
@@ -226,33 +222,8 @@ static std::vector<Pose> smoothPoses(const std::vector<Pose>&in){
 }
 static void worker(){
  try{
-  auto dir=exeDir();fs::path model=dir/L"yolo26n-pose.onnx";
-  // Optional module is discovered automatically beside the EXE. No marker file or setting is needed.
-  const fs::path modulePath=dir/L"YuhhhhPosePrecision.dll";
-  if(fs::exists(modulePath)){
-   precisionModule=LoadLibraryW(modulePath.c_str());
-   if(precisionModule){
-    auto get=(GetPoseModuleConfigFn)GetProcAddress(precisionModule,"YuhhhhGetPoseModuleConfig");
-    if(get){
-     const PoseModuleConfig* candidate=get();
-     if(candidate&&candidate->abi==2&&candidate->modelFile&&candidate->modelUrl&&
-        candidate->inputSize>=320&&candidate->inputSize<=1280&&
-        candidate->maxPeople>=1&&candidate->maxPeople<=64&&
-        candidate->personThreshold>=0.f&&candidate->personThreshold<=1.f&&
-        candidate->jointThreshold>=0.f&&candidate->jointThreshold<=1.f&&candidate->nmsIou>=0.10f&&candidate->nmsIou<=0.90f&&candidate->trackingIou>=0.01f&&candidate->trackingIou<=0.90f&&candidate->jointSmoothing>=0.05f&&candidate->jointSmoothing<=1.f&&candidate->boxSmoothing>=0.05f&&candidate->boxSmoothing<=1.f){
-      fs::path modelName(candidate->modelFile);
-      if(modelName==modelName.filename()&&!modelName.empty()){
-       precisionConfig=candidate;model=dir/modelName;selectedModelUrl=candidate->modelUrl;inputSize=candidate->inputSize;
-       personThreshold=candidate->personThreshold;jointThreshold=candidate->jointThreshold;
-       maxPeople=candidate->maxPeople;nmsIou=candidate->nmsIou;trackingIou=candidate->trackingIou;jointSmoothing=candidate->jointSmoothing;boxSmoothing=candidate->boxSmoothing;
-       setStatus(L"Optional precision module found — loading its model…");
-      }
-     }
-    }
-    if(!precisionConfig){FreeLibrary(precisionModule);precisionModule=nullptr;setStatus(L"Optional module invalid — using built-in default.");}
-   }else setStatus(L"Optional module couldn't load — using built-in default.");
-  }
-  if(!getModel(model,selectedModelUrl)){setStatus(L"Pose model download failed — check internet.");return;}
+  auto dir=exeDir();fs::path model=dir/L"yolo26s-pose.onnx";
+  if(!getModel(model,DEFAULT_MODEL_URL)){setStatus(L"Pose model download failed — check internet.");return;}
   Ort::Env env(ORT_LOGGING_LEVEL_WARNING,"Yuhhhh");
   Ort::SessionOptions gpuOptions;gpuOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
   gpuOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);gpuOptions.SetIntraOpNumThreads(1);gpuOptions.SetInterOpNumThreads(1);
