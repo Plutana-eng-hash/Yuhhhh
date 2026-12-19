@@ -44,7 +44,7 @@ jobs:
           PY
       - name: Create compact visual review sheets
         run: |
-          DATASET_DIR="$(find . -maxdepth 3 -name data.yaml -printf '%h\\n' | head -n 1)"
+          DATASET_DIR="$(find . -maxdepth 3 -name data.yaml -printf '%h\n' | head -n 1)"
           test -n "$DATASET_DIR"
           python training/create_fortnite_review_sheets.py --dataset-root "$DATASET_DIR" --output fortnite-review-preview --samples-per-split 32
       - name: Upload compact review preview
