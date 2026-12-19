@@ -2,8 +2,11 @@ name: Prepare Fortnite Image Dataset for Pose Annotation
 on:
   push:
     branches: [main]
-    paths: [".github/workflows/prepare-fortnite-pose-annotation.yml"]
+    paths: [".github/workflows/prepare-fortnite-pose-annotation.yml", "training/create_fortnite_review_sheets.py"]
   workflow_dispatch:
+concurrency:
+  group: yuhhhh-fortnite-dataset-preparation
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
