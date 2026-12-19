@@ -18,7 +18,7 @@
 namespace fs=std::filesystem;
 static constexpr int S=640, K=17;
 static const int EDGES[][2]={{5,6},{5,7},{7,9},{6,8},{8,10},{5,11},{6,12},{11,12},{11,13},{13,15},{12,14},{14,16},{0,1},{0,2},{1,3},{2,4}};
-struct Pose{cv::Rect box;cv::Point2f p[K];float c[K]{};};
+struct Pose{cv::Rect box;cv::Point2f p[K];float c[K]{};float score=0.f;};
 static std::atomic<bool> live{true}; static std::mutex frameLock,statusLock;
 static cv::Mat displayFrame; static std::wstring status=L"Starting…"; static std::atomic<int> latency{0}; static HWND wnd=nullptr;
 
@@ -71,7 +71,7 @@ static std::vector<Pose> runPose(cv::dnn::Net&net,const cv::Mat&im){
   int r=std::clamp((int)std::lround((cx+bw*.5f-px)/scale),0,im.cols-1);
   int bot=std::clamp((int)std::lround((cy+bh*.5f-py)/scale),0,im.rows-1);
   if(r<=l||bot<=t)continue;
-  Pose p{};p.box={l,t,r-l,bot-t};
+  Pose p{};p.score=conf;p.box={l,t,r-l,bot-t};
   for(int k=0;k<K;k++){
    float kx=at(i,5+k*3),ky=at(i,6+k*3),kc=at(i,7+k*3);
    p.p[k]={std::clamp((kx-px)/scale,0.f,(float)(im.cols-1)),std::clamp((ky-py)/scale,0.f,(float)(im.rows-1))};
@@ -79,7 +79,7 @@ static std::vector<Pose> runPose(cv::dnn::Net&net,const cv::Mat&im){
   }
   candidates.push_back(p);
  }
- std::sort(candidates.begin(),candidates.end(),[](const Pose&a,const Pose&b){return a.c[0]+a.c[1]+a.c[2]+a.c[3]+a.c[4]>b.c[0]+b.c[1]+b.c[2]+b.c[3]+b.c[4];});
+ std::sort(candidates.begin(),candidates.end(),[](const Pose&a,const Pose&b){return a.score>b.score;});
  for(const auto&p:candidates){bool overlap=false;for(const auto&q:kept)if(iou(p.box,q.box)>.45f){overlap=true;break;}if(!overlap)kept.push_back(p);if(kept.size()>=12)break;}
  return kept;
 }
@@ -93,7 +93,7 @@ static void draw(cv::Mat&im,const std::vector<Pose>&ps){
   if(p.c[0]>.25f){cv::Point head(cvRound(p.p[0].x),cvRound(p.p[0].y));int rad=std::clamp(p.box.width/20,8,24);cv::circle(im,head,rad,cv::Scalar(40,235,70),2,cv::LINE_AA);}
   for(int k=0;k<K;k++)if(p.c[k]>.25f){cv::Point q(cvRound(p.p[k].x),cvRound(p.p[k].y));cv::circle(im,q,7,cv::Scalar(15,30,10),-1,cv::LINE_AA);cv::circle(im,q,4,cv::Scalar(0,245,255),-1,cv::LINE_AA);}
  }
- if(!ps.empty()){std::wstring label=L"People detected: "+std::to_wstring(ps.size());cv::putText(im,"People: "+std::to_string(ps.size()),{18,34},cv::FONT_HERSHEY_SIMPLEX,.8,cv::Scalar(0,0,0),4,cv::LINE_AA);cv::putText(im,"People: "+std::to_string(ps.size()),{18,34},cv::FONT_HERSHEY_SIMPLEX,.8,cv::Scalar(70,240,100),2,cv::LINE_AA);}
+ if(!ps.empty()){cv::putText(im,"People: "+std::to_string(ps.size()),{18,34},cv::FONT_HERSHEY_SIMPLEX,.8,cv::Scalar(0,0,0),4,cv::LINE_AA);cv::putText(im,"People: "+std::to_string(ps.size()),{18,34},cv::FONT_HERSHEY_SIMPLEX,.8,cv::Scalar(70,240,100),2,cv::LINE_AA);}
 }
 static void worker(){
  try{auto model=exeDir()/L"yolo26n-pose.onnx";if(!getModel(model)){setStatus(L"Model download failed — check internet.");return;}
