@@ -41,3 +41,19 @@ The optional precision configuration module is built by its own GitHub Actions w
 ## Accuracy notes
 
 The models estimate the 17 COCO body landmarks. A larger model can improve keypoint quality on the COCO benchmark, but it is slower and does not guarantee better results in every scene. Lower confidence thresholds can recover faint or partially occluded joints but can also add false positives. The precision profile therefore exposes confidence, NMS, tracking, and smoothing as separate tuning values. For genuine domain-specific accuracy gains, train or fine-tune on target-domain images with correctly annotated keypoints, then validate on a separate held-out set containing small, occluded, side-on, and crowded people. Unlabeled screenshots cannot teach the model where joints are. The current optional module is a tuned inference profile, not a newly trained model.
+
+
+## Research: image data for future accuracy training
+
+Use labeled keypoint data rather than collecting arbitrary screenshots:
+
+- **COCO Keypoints 2017** is the primary compatible baseline for this 17-point skeleton. Ultralytics documents 56,599 training image entries and 2,346 validation image entries in its current YOLO pose configuration; the official COCO download page provides the images and annotations. The full image download is large (the official train split is listed at about 18 GB), so do not add it to the Windows runtime ZIP.
+- **OCHuman** is a useful extra evaluation/training source for crowded and heavily occluded people. Its published API describes 5,081 images and 13,360 person instances, but only a subset has keypoint annotations; use the correctly annotated subset and check the annotation format before combining it with COCO.
+- Keep training and validation images separate. Evaluate pose mAP and inspect per-joint errors; do not judge accuracy from a few attractive sample images.
+
+Sources:
+- COCO Keypoints downloads and annotation information: https://github.com/cocodataset/cocodataset.github.io/blob/master/dataset/keypoints-2017.htm
+- Ultralytics COCO pose dataset layout: https://docs.ultralytics.com/datasets/pose/coco
+- OCHuman dataset and annotation notes: https://github.com/liruilong940607/ochumanapi
+
+Review each dataset's terms and the upstream Ultralytics AGPL-3.0 terms before training or redistribution. The current DLL does not train a model or silently upload desktop captures; it only selects the local ONNX model and inference settings.
