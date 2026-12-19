@@ -41,11 +41,13 @@ jobs:
             python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
             echo "TRAIN_DEVICE=0" >> "$GITHUB_ENV"
             echo "TRAIN_BATCH=8" >> "$GITHUB_ENV"
+            echo "TRAIN_AMP=true" >> "$GITHUB_ENV"
           else
             echo "No NVIDIA GPU detected; using CPU PyTorch"
             python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
             echo "TRAIN_DEVICE=cpu" >> "$GITHUB_ENV"
             echo "TRAIN_BATCH=4" >> "$GITHUB_ENV"
+            echo "TRAIN_AMP=false" >> "$GITHUB_ENV"
           fi
           python -m pip install ultralytics roboflow pyyaml
       - name: Download Fortnite images
@@ -67,7 +69,7 @@ jobs:
           python training/create_fortnite_pseudo_pose.py --source "$DATASET_DIR" --output fortnite-pseudo-pose --confidence "${{ inputs.confidence || '0.45' }}" --joint-confidence 0.35 --imgsz 640 --device "$TRAIN_DEVICE"
       - name: Fine-tune Fortnite pose model
         run: |
-          yolo pose train model=yolo26s-pose.pt data=fortnite-pseudo-pose/data.yaml epochs=${{ inputs.epochs || '15' }} imgsz=640 batch=${TRAIN_BATCH} workers=2 device=${TRAIN_DEVICE} patience=5 cache=False amp=False seed=71 deterministic=True project=fortnite-pose-runs name=fortnite-pseudo-finetune
+          yolo pose train model=yolo26s-pose.pt data=fortnite-pseudo-pose/data.yaml epochs=${{ inputs.epochs || '15' }} imgsz=640 batch=${TRAIN_BATCH} workers=2 device=${TRAIN_DEVICE} patience=5 cache=False amp=${TRAIN_AMP} seed=71 deterministic=True project=fortnite-pose-runs name=fortnite-pseudo-finetune
       - name: Export and verify module model
         run: |
           python - <<'PY'
