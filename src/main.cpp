@@ -138,27 +138,47 @@ static std::vector<Pose> runPose(Ort::Session& session,const cv::Mat& im){
  auto info=outputs[0].GetTensorTypeAndShapeInfo();auto shape=info.GetShape();
  if(shape.size()!=3||shape[0]!=1)return {};
  const float*data=outputs[0].GetTensorData<float>();
- const bool channelFirst=(shape[1]==56);const int rows=(int)(channelFirst?shape[2]:shape[1]);
- const int cols=(int)(channelFirst?shape[1]:shape[2]);if(cols<56||rows<=0)return {};
+ const bool channelFirst=(shape[1]<shape[2]);
+ const int rows=(int)(channelFirst?shape[2]:shape[1]);
+ const int cols=(int)(channelFirst?shape[1]:shape[2]);
+ // Ultralytics exports either raw [1,56,anchors] (xywh + score + 17x3)
+ // or end-to-end [1,1000,57] (xyxy + score + class + 17x3).
+ if(cols<56||rows<=0)return {};
+ const bool endToEnd=(cols>=57);
+ const int keypointOffset=endToEnd?6:5;
  auto at=[&](int row,int col)->float{return channelFirst?data[(size_t)col*rows+row]:data[(size_t)row*cols+col];};
+ static std::atomic<bool> shapeLogged{false};
+ if(!shapeLogged.exchange(true)){char msg[192];std::snprintf(msg,sizeof(msg),"Pose output tensor: [%lld,%lld,%lld], layout=%s, format=%s.",(long long)shape[0],(long long)shape[1],(long long)shape[2],channelFirst?"channels-first":"rows-first",endToEnd?"end-to-end xyxy":"raw xywh");logMessage("INFO",msg);}
  std::vector<Pose> candidates,kept;
+ int scoreAccepted=0,validBoxes=0;
  for(int i=0;i<rows;i++){
   float conf=at(i,4);if(!std::isfinite(conf)||conf<personThreshold)continue;
-  float cx=at(i,0),cy=at(i,1),bw=at(i,2),bh=at(i,3);
-  if(!std::isfinite(cx)||!std::isfinite(cy)||!std::isfinite(bw)||!std::isfinite(bh)||bw<=1||bh<=1)continue;
-  int l=std::clamp((int)std::lround((cx-bw*.5f-px)/scale),0,im.cols-1);
-  int t=std::clamp((int)std::lround((cy-bh*.5f-py)/scale),0,im.rows-1);
-  int r=std::clamp((int)std::lround((cx+bw*.5f-px)/scale),0,im.cols-1);
-  int bot=std::clamp((int)std::lround((cy+bh*.5f-py)/scale),0,im.rows-1);
+  ++scoreAccepted;
+  float x1,y1,x2,y2;
+  if(endToEnd){
+   // NMS-free YOLO26 pose exports already contain xyxy boxes and a class id.
+   x1=at(i,0);y1=at(i,1);x2=at(i,2);y2=at(i,3);
+  }else{
+   float cx=at(i,0),cy=at(i,1),bw=at(i,2),bh=at(i,3);
+   x1=cx-bw*.5f;y1=cy-bh*.5f;x2=cx+bw*.5f;y2=cy+bh*.5f;
+  }
+  if(!std::isfinite(x1)||!std::isfinite(y1)||!std::isfinite(x2)||!std::isfinite(y2)||x2<=x1||y2<=y1)continue;
+  int l=std::clamp((int)std::lround((x1-px)/scale),0,im.cols-1);
+  int t=std::clamp((int)std::lround((y1-py)/scale),0,im.rows-1);
+  int r=std::clamp((int)std::lround((x2-px)/scale),0,im.cols-1);
+  int bot=std::clamp((int)std::lround((y2-py)/scale),0,im.rows-1);
   if(r<=l||bot<=t)continue;
+  ++validBoxes;
   Pose p{};p.score=conf;p.box={l,t,r-l,bot-t};
   for(int k=0;k<K;k++){
-   float kx=at(i,5+k*3),ky=at(i,6+k*3),kc=at(i,7+k*3);
+   float kx=at(i,keypointOffset+k*3),ky=at(i,keypointOffset+k*3+1),kc=at(i,keypointOffset+k*3+2);
    p.p[k]={std::clamp((kx-px)/scale,0.f,(float)(im.cols-1)),std::clamp((ky-py)/scale,0.f,(float)(im.rows-1))};
    p.c[k]=std::isfinite(kc)?kc:0.f;
   }
   candidates.push_back(p);
  }
+ static std::atomic<bool> parserStatsLogged{false};
+ if(!parserStatsLogged.exchange(true)){char msg[192];std::snprintf(msg,sizeof(msg),"Pose parser: %d rows above confidence threshold, %d valid boxes, %zu candidates.",scoreAccepted,validBoxes,candidates.size());logMessage("INFO",msg);}
  std::sort(candidates.begin(),candidates.end(),[](const Pose&a,const Pose&b){return a.score>b.score;});
  for(const auto&p:candidates){bool overlap=false;for(const auto&q:kept)if(iou(p.box,q.box)>nmsIou){overlap=true;break;}if(!overlap)kept.push_back(p);if(kept.size()>=(size_t)maxPeople)break;}
  return kept;
@@ -247,12 +267,13 @@ static void captureWorker(){
     latestCapture=f.clone();
     ++captureSequence;
    }
+   // Log dimensions before moving the Mat; moved-from cv::Mat reports 0x0.
+   if(!captureReported){char msg[160];std::snprintf(msg,sizeof(msg),"Screen capture active: %dx%d.",f.cols,f.rows);logMessage("INFO",msg);captureReported=true;}
    // Display capture immediately; model download and warm-up run independently.
    {
     std::lock_guard<std::mutex>g(frameLock);
-    displayFrame=std::move(f);
+    displayFrame=f;
    }
-   if(!captureReported){char msg[160];std::snprintf(msg,sizeof(msg),"Screen capture active: %dx%d.",f.cols,f.rows);logMessage("INFO",msg);captureReported=true;}
    failureStatusReported=false;
    if(wnd)InvalidateRect(wnd,nullptr,FALSE);
   }else{
@@ -316,7 +337,7 @@ static void worker(){
   // Warm up once so the first visible frame does not pay the model initialization cost.
   cv::Mat warm(inputSize,inputSize,CV_8UC3,cv::Scalar(114,114,114));
   (void)runPose(*session,warm);
-  setStatus(gpuActive?L"Live • DirectML GPU acceleration":L"Live • ONNX Runtime CPU fallback");
+  setStatus(gpuActive?L"Live - DirectML GPU acceleration":L"Live - ONNX Runtime CPU fallback");
   uint64_t seen=0;int completed=0,detectorTick=0;std::vector<BoxDetection> latestDetections;auto fpsWindow=std::chrono::steady_clock::now();auto diagnosticWindow=fpsWindow;
   while(live){cv::Mat f;uint64_t seq=0;{std::lock_guard<std::mutex>g(captureLock);seq=captureSequence;if(seq!=seen&&!latestCapture.empty())f=latestCapture.clone();}
    if(f.empty()){std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;}
