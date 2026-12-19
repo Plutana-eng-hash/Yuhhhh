@@ -45,22 +45,56 @@ static cv::Mat capture(){
  DeleteObject(bm);DeleteDC(m);ReleaseDC(nullptr,s);return out;
 }
 static float val(const cv::Mat&o,int r,int c,int rows,int cols){if(o.size[1]==rows&&o.size[2]==cols)return o.ptr<float>(0,r)[c];return o.ptr<float>(0,c)[r];}
+static float iou(const cv::Rect&a,const cv::Rect&b){
+ int x1=std::max(a.x,b.x),y1=std::max(a.y,b.y),x2=std::min(a.x+a.width,b.x+b.width),y2=std::min(a.y+a.height,b.y+b.height);
+ int iw=std::max(0,x2-x1),ih=std::max(0,y2-y1);float inter=(float)iw*ih,uni=(float)a.area()+b.area()-inter;return uni>0?inter/uni:0.f;
+}
 static std::vector<Pose> runPose(cv::dnn::Net&net,const cv::Mat&im){
- float sc=std::min(S/(float)im.cols,S/(float)im.rows);int nw=(int)std::round(im.cols*sc),nh=(int)std::round(im.rows*sc),px=(S-nw)/2,py=(S-nh)/2;
- cv::Mat canvas(S,S,CV_8UC3,cv::Scalar(114,114,114)),rs;cv::resize(im,rs,{nw,nh});rs.copyTo(canvas({px,py,nw,nh}));
- cv::Mat blob=cv::dnn::blobFromImage(canvas,1.0/255.0,{S,S},{},true,false);net.setInput(blob);cv::Mat o=net.forward();std::vector<Pose> out;
- if(o.dims!=3||o.type()!=CV_32F)return out;bool rowFirst=(o.size[2]>=56&&o.size[1]!=56);int rows=rowFirst?o.size[1]:o.size[2],cols=rowFirst?o.size[2]:o.size[1];if(cols<56)return out;
- for(int i=0;i<rows;i++){float x=val(o,i,0,rows,cols),y=val(o,i,1,rows,cols),w=val(o,i,2,rows,cols),h=val(o,i,3,rows,cols),conf=val(o,i,4,rows,cols);if(!std::isfinite(conf)||conf<.28f)continue;
- Pose p{};int l=std::clamp((int)((x-w/2-px)/sc),0,im.cols-1),t=std::clamp((int)((y-h/2-py)/sc),0,im.rows-1),r=std::clamp((int)((x+w/2-px)/sc),0,im.cols-1),b=std::clamp((int)((y+h/2-py)/sc),0,im.rows-1);p.box={l,t,std::max(1,r-l),std::max(1,b-t)};
- for(int k=0;k<K;k++){p.p[k]={(val(o,i,5+k*3,rows,cols)-px)/sc,(val(o,i,6+k*3,rows,cols)-py)/sc};p.c[k]=val(o,i,7+k*3,rows,cols);}
- out.push_back(p);}return out;
+ const float scale=std::min(S/(float)im.cols,S/(float)im.rows);
+ int nw=std::max(1,(int)std::round(im.cols*scale)),nh=std::max(1,(int)std::round(im.rows*scale));
+ int px=(S-nw)/2,py=(S-nh)/2;
+ cv::Mat canvas(S,S,CV_8UC3,cv::Scalar(114,114,114)),rs;
+ cv::resize(im,rs,{nw,nh},0,0,cv::INTER_LINEAR);rs.copyTo(canvas({px,py,nw,nh}));
+ cv::Mat blob=cv::dnn::blobFromImage(canvas,1.0/255.0,{S,S},{},true,false);
+ net.setInput(blob);cv::Mat o=net.forward();std::vector<Pose> candidates,kept;
+ if(o.dims!=3||o.type()!=CV_32F)return kept;
+ const bool channelFirst=(o.size[1]==56);
+ const int rows=channelFirst?o.size[2]:o.size[1],cols=channelFirst?o.size[1]:o.size[2];
+ if(cols<56||rows<=0)return kept;
+ auto at=[&](int row,int col)->float{return channelFirst?o.ptr<float>(0,col)[row]:o.ptr<float>(0,row)[col];};
+ for(int i=0;i<rows;i++){
+  float conf=at(i,4);if(!std::isfinite(conf)||conf<0.32f)continue;
+  float cx=at(i,0),cy=at(i,1),bw=at(i,2),bh=at(i,3);
+  if(!std::isfinite(cx)||!std::isfinite(cy)||!std::isfinite(bw)||!std::isfinite(bh)||bw<=1||bh<=1)continue;
+  int l=std::clamp((int)std::lround((cx-bw*.5f-px)/scale),0,im.cols-1);
+  int t=std::clamp((int)std::lround((cy-bh*.5f-py)/scale),0,im.rows-1);
+  int r=std::clamp((int)std::lround((cx+bw*.5f-px)/scale),0,im.cols-1);
+  int bot=std::clamp((int)std::lround((cy+bh*.5f-py)/scale),0,im.rows-1);
+  if(r<=l||bot<=t)continue;
+  Pose p{};p.box={l,t,r-l,bot-t};
+  for(int k=0;k<K;k++){
+   float kx=at(i,5+k*3),ky=at(i,6+k*3),kc=at(i,7+k*3);
+   p.p[k]={std::clamp((kx-px)/scale,0.f,(float)(im.cols-1)),std::clamp((ky-py)/scale,0.f,(float)(im.rows-1))};
+   p.c[k]=std::isfinite(kc)?kc:0.f;
+  }
+  candidates.push_back(p);
+ }
+ std::sort(candidates.begin(),candidates.end(),[](const Pose&a,const Pose&b){return a.c[0]+a.c[1]+a.c[2]+a.c[3]+a.c[4]>b.c[0]+b.c[1]+b.c[2]+b.c[3]+b.c[4];});
+ for(const auto&p:candidates){bool overlap=false;for(const auto&q:kept)if(iou(p.box,q.box)>.45f){overlap=true;break;}if(!overlap)kept.push_back(p);if(kept.size()>=12)break;}
+ return kept;
 }
 static void draw(cv::Mat&im,const std::vector<Pose>&ps){
- for(const auto&p:ps){cv::rectangle(im,p.box,{30,210,50},1,cv::LINE_AA);
- for(auto&e:EDGES){int a=e[0],b=e[1];if(p.c[a]>.22f&&p.c[b]>.22f){cv::Point x(cvRound(p.p[a].x),cvRound(p.p[a].y)),y(cvRound(p.p[b].x),cvRound(p.p[b].y));cv::line(im,x,y,{20,40,15},7,cv::LINE_AA);cv::line(im,x,y,{35,235,65},3,cv::LINE_AA);}}
- if(p.c[0]>.22f){cv::Point h(cvRound(p.p[0].x),cvRound(p.p[0].y));int rad=std::clamp(p.box.width/18,7,22);cv::circle(im,h,rad,{20,40,15},5,cv::LINE_AA);cv::circle(im,h,rad,{35,235,65},2,cv::LINE_AA);}
- for(int k=0;k<K;k++)if(p.c[k]>.22f){cv::Point q(cvRound(p.p[k].x),cvRound(p.p[k].y));cv::circle(im,q,6,{20,40,15},-1,cv::LINE_AA);cv::circle(im,q,4,{0,245,255},-1,cv::LINE_AA);}
- }}
+ for(const auto&p:ps){
+  cv::rectangle(im,p.box,cv::Scalar(45,220,65),2,cv::LINE_AA);
+  for(const auto&e:EDGES){int a=e[0],b=e[1];if(p.c[a]>.25f&&p.c[b]>.25f){
+   cv::Point x(cvRound(p.p[a].x),cvRound(p.p[a].y)),y(cvRound(p.p[b].x),cvRound(p.p[b].y));
+   cv::line(im,x,y,cv::Scalar(15,30,10),6,cv::LINE_AA);cv::line(im,x,y,cv::Scalar(40,235,70),3,cv::LINE_AA);
+  }}
+  if(p.c[0]>.25f){cv::Point head(cvRound(p.p[0].x),cvRound(p.p[0].y));int rad=std::clamp(p.box.width/20,8,24);cv::circle(im,head,rad,cv::Scalar(40,235,70),2,cv::LINE_AA);}
+  for(int k=0;k<K;k++)if(p.c[k]>.25f){cv::Point q(cvRound(p.p[k].x),cvRound(p.p[k].y));cv::circle(im,q,7,cv::Scalar(15,30,10),-1,cv::LINE_AA);cv::circle(im,q,4,cv::Scalar(0,245,255),-1,cv::LINE_AA);}
+ }
+ if(!ps.empty()){std::wstring label=L"People detected: "+std::to_wstring(ps.size());cv::putText(im,"People: "+std::to_string(ps.size()),{18,34},cv::FONT_HERSHEY_SIMPLEX,.8,cv::Scalar(0,0,0),4,cv::LINE_AA);cv::putText(im,"People: "+std::to_string(ps.size()),{18,34},cv::FONT_HERSHEY_SIMPLEX,.8,cv::Scalar(70,240,100),2,cv::LINE_AA);}
+}
 static void worker(){
  try{auto model=exeDir()/L"yolo26n-pose.onnx";if(!getModel(model)){setStatus(L"Model download failed — check internet.");return;}
  cv::setNumThreads(std::clamp((int)std::thread::hardware_concurrency(),1,6));auto net=cv::dnn::readNetFromONNX(model.string());net.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);net.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);setStatus(L"Live • CPU inference • Human pose ready");
