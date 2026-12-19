@@ -54,8 +54,18 @@ jobs:
             vcpkg/packages
           key: windows-opencv-dnn-minimal-${{ runner.os }}-manifest-v2
 
+      - name: Download ONNX Runtime DirectML
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime.DirectML/1.24.4" -OutFile "ort.nupkg"
+          Expand-Archive "ort.nupkg" -DestinationPath "onnxruntime"
+          if (!(Test-Path "onnxruntime/runtimes/win-x64/native/onnxruntime.lib")) { throw "ONNX Runtime import library missing." }
+          Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.AI.DirectML/1.15.4" -OutFile "directml.nupkg"
+          Expand-Archive "directml.nupkg" -DestinationPath "directml"
+          if (!(Test-Path "directml/bin/x64-win/DirectML.dll")) { throw "DirectML runtime missing." }
+
       - name: Configure CMake
-        run: cmake -S . -B build -A x64 -DCMAKE_TOOLCHAIN_FILE="vcpkg/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
+        run: cmake -S . -B build -A x64 -DCMAKE_TOOLCHAIN_FILE="vcpkg/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows -DONNXRUNTIME_ROOT="${{ github.workspace }}/onnxruntime"
 
       - name: Compile optimized Release EXE
         run: cmake --build build --config Release --parallel 4
@@ -78,6 +88,9 @@ jobs:
           New-Item -ItemType Directory -Force package | Out-Null
           Copy-Item build/Release/Yuhhhh.exe package/
           Copy-Item build/Release/yolo26n-pose.onnx package/
+          Copy-Item onnxruntime/runtimes/win-x64/native/onnxruntime.dll package/
+          if (Test-Path "onnxruntime/runtimes/win-x64/native/onnxruntime_providers_shared.dll") { Copy-Item onnxruntime/runtimes/win-x64/native/onnxruntime_providers_shared.dll package/ }
+          Copy-Item directml/bin/x64-win/DirectML.dll package/
           $dlls = Get-ChildItem "vcpkg_installed/x64-windows/bin/*.dll"
           if (!$dlls) { throw "OpenCV runtime DLLs were not found in the vcpkg install." }
           $dlls | Copy-Item -Destination package/
