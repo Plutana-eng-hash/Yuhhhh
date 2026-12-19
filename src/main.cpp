@@ -181,7 +181,7 @@ static void worker(){
   gpuOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);gpuOptions.SetIntraOpNumThreads(1);gpuOptions.SetInterOpNumThreads(1);
   bool gpuActive=false;std::unique_ptr<Ort::Session> session;
   try{
-   OrtSessionOptionsAppendExecutionProvider_DML(gpuOptions,0);
+   Ort::ThrowOnError(OrtSessionOptionsAppendExecutionProvider_DML(gpuOptions.Get(),0));
    session=std::make_unique<Ort::Session>(env,model.c_str(),gpuOptions);gpuActive=true;
   }catch(const Ort::Exception&){
    setStatus(L"GPU provider unavailable — switching to CPU…");
