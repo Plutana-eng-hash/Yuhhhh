@@ -49,14 +49,33 @@ static bool getModel(const fs::path&p,const wchar_t*url){
 }
 static cv::Mat captureRaw(){
  int w=GetSystemMetrics(SM_CXSCREEN),h=GetSystemMetrics(SM_CYSCREEN);
- HDC screen=GetDC(nullptr),mem=CreateCompatibleDC(screen);
- HBITMAP bitmap=CreateCompatibleBitmap(screen,w,h);HGDIOBJ previous=SelectObject(mem,bitmap);
- BitBlt(mem,0,0,w,h,screen,0,0,SRCCOPY|CAPTUREBLT);SelectObject(mem,previous);
- BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=w;bi.bmiHeader.biHeight=-h;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=24;bi.bmiHeader.biCompression=BI_RGB;
- int stride=(w*3+3)&~3;std::vector<unsigned char> buf((size_t)stride*h);
- GetDIBits(mem,bitmap,0,h,buf.data(),&bi,DIB_RGB_COLORS);
- cv::Mat out(h,w,CV_8UC3);for(int y=0;y<h;y++)memcpy(out.ptr(y),buf.data()+(size_t)y*stride,(size_t)w*3);
- DeleteObject(bitmap);DeleteDC(mem);ReleaseDC(nullptr,screen);return out;
+ if(w<=0||h<=0)return {};
+ HDC screen=GetDC(nullptr);if(!screen)return {};
+ HDC mem=CreateCompatibleDC(screen);if(!mem){ReleaseDC(nullptr,screen);return {};}
+ // Use a top-down 32-bit DIB section. The previous GetDIBits path queried a
+ // bitmap while it was still selected into the memory DC; on some systems that
+ // returns an empty/black frame. A DIB section gives us the pixels directly.
+ BITMAPINFO bi{};
+ bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+ bi.bmiHeader.biWidth=w;
+ bi.bmiHeader.biHeight=-h;
+ bi.bmiHeader.biPlanes=1;
+ bi.bmiHeader.biBitCount=32;
+ bi.bmiHeader.biCompression=BI_RGB;
+ void* pixels=nullptr;
+ HBITMAP bitmap=CreateDIBSection(screen,&bi,DIB_RGB_COLORS,&pixels,nullptr,0);
+ if(!bitmap||!pixels){if(bitmap)DeleteObject(bitmap);DeleteDC(mem);ReleaseDC(nullptr,screen);return {};}
+ HGDIOBJ previous=SelectObject(mem,bitmap);
+ BOOL copied=BitBlt(mem,0,0,w,h,screen,0,0,SRCCOPY|CAPTUREBLT);
+ GdiFlush();
+ cv::Mat out;
+ if(copied){
+  cv::Mat bgra(h,w,CV_8UC4,pixels,(size_t)w*4);
+  cv::cvtColor(bgra,out,cv::COLOR_BGRA2BGR);
+ }
+ SelectObject(mem,previous);
+ DeleteObject(bitmap);DeleteDC(mem);ReleaseDC(nullptr,screen);
+ return out;
 }
 static cv::Mat capture(){
  cv::Mat out=captureRaw();
@@ -195,12 +214,9 @@ static void drawPreview(cv::Mat&im,const std::vector<Pose>&poses,const std::vect
   cv::putText(im,tag,{labelX,labelY},cv::FONT_HERSHEY_SIMPLEX,.38,cv::Scalar(0,0,0),3,cv::LINE_AA);
   cv::putText(im,tag,{labelX,labelY},cv::FONT_HERSHEY_SIMPLEX,.38,cv::Scalar(255,255,255),1,cv::LINE_AA);
  }
- char perf[96];std::snprintf(perf,sizeof(perf),"FPS: %d  INFER: %d ms",inferFps.load(),latency.load());
- cv::putText(im,perf,{7,17},cv::FONT_HERSHEY_SIMPLEX,.42,cv::Scalar(0,0,0),2,cv::LINE_AA);
- cv::putText(im,perf,{7,17},cv::FONT_HERSHEY_SIMPLEX,.42,cv::Scalar(65,245,100),1,cv::LINE_AA);
- char people[48];std::snprintf(people,sizeof(people),"PEOPLE: %zu",poses.size());
- cv::putText(im,people,{7,35},cv::FONT_HERSHEY_SIMPLEX,.38,cv::Scalar(0,0,0),2,cv::LINE_AA);
- cv::putText(im,people,{7,35},cv::FONT_HERSHEY_SIMPLEX,.38,cv::Scalar(65,245,100),1,cv::LINE_AA);
+ char perf[32];std::snprintf(perf,sizeof(perf),"FPS: %d",inferFps.load());
+ cv::putText(im,perf,{7,19},cv::FONT_HERSHEY_SIMPLEX,.48,cv::Scalar(0,0,0),3,cv::LINE_AA);
+ cv::putText(im,perf,{7,19},cv::FONT_HERSHEY_SIMPLEX,.48,cv::Scalar(65,245,100),1,cv::LINE_AA);
 }
 static void captureWorker(){
  while(live){
@@ -319,7 +335,7 @@ int WINAPI wWinMain(HINSTANCE i,HINSTANCE,PWSTR,int show){
  underlayFrame=captureRaw();
  WNDCLASSEXW c{sizeof(c)};c.lpfnWndProc=proc;c.hInstance=i;c.hCursor=LoadCursor(nullptr,IDC_ARROW);c.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);c.lpszClassName=L"YuhhhhNative";RegisterClassExW(&c);
  DWORD style=WS_OVERLAPPEDWINDOW;RECT wr{0,0,380,350};AdjustWindowRect(&wr,style,FALSE);
- wnd=CreateWindowExW(0,c.lpszClassName,L"Yuhhhh — Human Pose ESP",style,CW_USEDEFAULT,CW_USEDEFAULT,wr.right-wr.left,wr.bottom-wr.top,nullptr,nullptr,i,nullptr);
+ wnd=CreateWindowExW(0,c.lpszClassName,L"Plt",style,CW_USEDEFAULT,CW_USEDEFAULT,wr.right-wr.left,wr.bottom-wr.top,nullptr,nullptr,i,nullptr);
  if(!wnd)return 1;ShowWindow(wnd,show);UpdateWindow(wnd);
  std::thread cap(captureWorker);std::thread infer(worker);MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
  live=false;if(cap.joinable())cap.join();if(infer.joinable())infer.join();return 0;
