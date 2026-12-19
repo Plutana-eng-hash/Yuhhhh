@@ -69,34 +69,24 @@ The resulting `yolo26s-pose.onnx` has the filename expected by the optional prec
 **Important domain limitation:** COCO contains real-world photographs. It improves general human-pose capability but does not guarantee better recognition of stylized or game-rendered characters. For that, collect permitted screenshots from the target visual domain and annotate the same 17 joints (including visibility), then add a separately held-out validation set. Never use unannotated images as if they were pose labels. Review the COCO and Ultralytics AGPL-3.0 terms before redistributing trained weights.
 
 
-## Fortnite-specific model research and training
+## Fortnite detector training and native integration
 
-A separate manual workflow, **Train Fortnite Detection Models**, uses the three requested sources as distinct tasks rather than pretending they all contain skeleton annotations:
+The manual **Train Fortnite 9,835-Image Detector** workflow trains a separate YOLO11s object detector on the gh2stware × aimhub Fortnite dataset v1 (9,835 source images, CC BY 4.0):
+https://universe.roboflow.com/gh2stware-x-aimhub/fortnite-z7hzn/dataset/1
 
-- **jparedesDS/fortnite-yolo11m** is a gated YOLO11m object-detection checkpoint. Its model card lists two classes, `head` and `player`, and reports validation on 1,014 images / 2,097 instances: precision 0.933, recall 0.739, mAP50 0.828, and mAP50–95 0.668. Access requires accepting the repository conditions while signed in to Hugging Face. The files are not available anonymously.
-- **Horia Cobzaru's Roboflow Fortnite Dataset v1** is an object-detection dataset under CC BY 4.0. It contains 1,340 images: 1,174 train and 166 validation, with no test split and no preprocessing/augmentation applied. It exports in YOLOv11/YOLO26 formats. The workflow fine-tunes the YOLO11m checkpoint on this version and exports ONNX plus metrics.
-- **olly4/fortnite_characters** is a 1,638-row, approximately 202 MB image/text dataset. Its descriptions include character names and rarity labels. The workflow separately prepares an image-level rarity classifier. This classifier does not locate players or estimate body joints.
+The workflow downloads Roboflow's YOLOv11 export, validates the train/validation paths and class names before training, trains at 640×640, evaluates the best checkpoint, and exports:
+- `fortnite-skin-detector.onnx` — runtime model
+- `fortnite-skin-detector-best.pt` — training checkpoint
+- `metrics.json` — precision, recall, mAP50, mAP50-95, class names, and run settings
 
-### Added 9,835-image Fortnite dataset
+### Required secret
 
-The workflow also downloads **gh2stware x aimhub's Fortnite dataset v1** (9,835 source images, CC BY 4.0): https://universe.roboflow.com/gh2stware-x-aimhub/fortnite-z7hzn/dataset/1
+Add the repository Actions secret `ROBOFLOW_API_KEY`. No Hugging Face token is required; training starts from the public Ultralytics `yolo11s.pt` checkpoint. The workflow is manual-only and may take several hours on a CPU runner.
 
-It trains a second detector separately and exports `fortnite-skin-detector.onnx` plus its `.pt` weights. This dataset has one `fortnite skin detector` class, so it is deliberately **not merged** with the Horia dataset's head/player labels. The Roboflow version page lists 20,664 train, 1,967 validation, and 980 test exported samples; those split totals include generated/augmented export samples and should not be described as 23,611 unique source images.
+### Use the trained detector
 
-Both detector outputs are included in the workflow artifact. They are bounding-box models, not pose/keypoint models. The native EXE now supports the 9,835-image detector as an optional sidecar: after training, download `Yuhhhh-Fortnite-Models`, extract `fortnite-skin-detector.onnx`, and place it in the same folder as `Yuhhhh.exe`. Restart the app; it automatically loads the sidecar and draws orange Fortnite detection boxes. It continues to use the human-pose model for skeleton joints. The separate `fortnite-yolo11m.onnx` head/player detector is also published, but is not auto-loaded by the current EXE.
+Download the `Yuhhhh-Fortnite-Models` artifact from a successful training run. Copy `fortnite-skin-detector.onnx` into the same directory as `Yuhhhh.exe` and restart the app. The native app automatically detects the sidecar model and draws orange Fortnite object-detection boxes. It continues using `yolo26n-pose.onnx` (or the optional precision pose model) for human skeleton landmarks.
 
-### Required repository Actions secrets
+**Important:** this Fortnite dataset contains object-detection labels, not the 17 COCO body-joint keypoints. It can locate the annotated Fortnite object class, but it cannot create an anatomically correct skeleton. A Fortnite-specific skeleton model requires Fortnite screenshots annotated with those 17 joint positions and a compatible pose-training pipeline. Do not replace the pose ONNX file with the Fortnite detector.
 
-Before running the Fortnite workflow, add one repository Actions secret:
-- `ROBOFLOW_API_KEY`: a Roboflow API key that can download both public dataset versions.
-
-The workflow uses the public Ultralytics `yolo11m.pt` pretrained checkpoint, so the 9,835-image training run does not require a gated Hugging Face token. Run **Actions → Train Fortnite Detection Models**. It auto-selects CUDA if available and otherwise uses CPU; CPU training can take several hours. It publishes `Yuhhhh-Fortnite-Models` with ONNX/weights and validation metrics. The workflow is manual-only.
-
-**Important integration boundary:** these Fortnite sources provide object boxes or image-level character metadata, not the 17 COCO body-joint coordinates that the existing live skeleton renderer requires. The new models are separate training artifacts; the current native EXE does not yet load them. A player/head detector can improve Fortnite-specific localization, but drawing anatomically meaningful joints still requires Fortnite screenshots annotated with the same 17 keypoints and a compatible pose model. Do not replace `yolo26n-pose.onnx` with the detector ONNX—the tensor layouts and tasks differ.
-
-Licensing/access notes: the Roboflow dataset page states CC BY 4.0. The Hugging Face YOLO11m checkpoint is gated and its model card does not clearly declare a redistribution license; obtain and review the publisher's terms before redistributing weights. The Hugging Face character dataset card currently provides only minimal metadata and no clear license statement, so treat its images as research-only until terms are confirmed. Ultralytics training/runtime licensing also needs review before redistribution or commercial use.
-
-Sources:
-- https://huggingface.co/jparedesDS/fortnite-yolo11m
-- https://universe.roboflow.com/horia-cobzaru-xwdeh/fortnite-dgx8o-7zljn/dataset/1
-- https://huggingface.co/datasets/olly4/fortnite_characters
+The separate detector is trained independently because its class taxonomy is not interchangeable with the older head/player detector. Its bounding boxes are not pose keypoints.
