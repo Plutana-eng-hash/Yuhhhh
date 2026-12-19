@@ -4,15 +4,21 @@ on:
     branches: [main]
     paths: ["module/**", ".github/workflows/build-precision-module.yml"]
   workflow_dispatch:
+  workflow_run:
+    workflows: ["Train Fine-Tuned Human Pose Model"]
+    types: [completed]
+    branches: [main]
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: precision-module-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   build-module:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: ilammy/msvc-dev-cmd@v1
@@ -22,20 +28,39 @@ jobs:
           New-Item -ItemType Directory -Force package | Out-Null
           cl.exe /nologo /LD /O2 /EHsc /W4 module/precision_module.cpp /link /OUT:package/YuhhhhPosePrecision.dll
           if (!(Test-Path "package/YuhhhhPosePrecision.dll")) { throw "Precision module DLL was not created." }
-      - name: Download higher-capacity YOLO26s pose model
+      - name: Download fine-tuned CPU model
+        if: github.event_name == 'workflow_run'
+        uses: actions/download-artifact@v4
+        with:
+          name: Yuhhhh-FineTuned-YOLO26s-Pose-CPU
+          path: trained
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.event.workflow_run.id }}
+      - name: Package fine-tuned model
+        if: github.event_name == 'workflow_run'
+        shell: pwsh
+        run: |
+          if (!(Test-Path "trained/yolo26s-pose.onnx")) { throw "Trained ONNX model was not found in the training artifact." }
+          Copy-Item "trained/yolo26s-pose.onnx" "package/yolo26s-pose.onnx"
+          Copy-Item "trained/metrics.json" "package/training-metrics.json"
+          if ((Get-Item "package/yolo26s-pose.onnx").Length -lt 1000000) { throw "Trained ONNX model is unexpectedly small." }
+      - name: Download stock precision model for manual builds
+        if: github.event_name != 'workflow_run'
         shell: pwsh
         run: |
           Invoke-WebRequest -Uri "https://huggingface.co/prithivMLmods/YOLO26-ONNX/resolve/1079a1c407c945f7af2c7cf8fa30e3bcfba518b5/yolo26s-pose/yolo26s-pose.onnx" -OutFile "package/yolo26s-pose.onnx"
           if ((Get-Item "package/yolo26s-pose.onnx").Length -lt 30000000) { throw "Precision model download is incomplete." }
-      - name: Add opt-in instructions
+      - name: Add module instructions
         shell: pwsh
         run: |
           @"
           OPTIONAL PRECISION MODULE
           Copy YuhhhhPosePrecision.dll and yolo26s-pose.onnx beside Yuhhhh.exe.
-          To enable it, The DLL is detected automatically; no marker file is needed.
+          The EXE detects the DLL automatically; no marker file is needed.
           Move or delete the DLL and restart to return to the built-in YOLO26n profile.
-          ABI v2 tunes confidence, NMS overlap, track matching, joint/box smoothing, and maximum people. The larger model may use more memory and reduce FPS.
+          ABI v2 tunes confidence, NMS overlap, track matching, joint/box smoothing, and maximum people.
+          If training-metrics.json is included, this package contains a CPU fine-tuned model; inspect its metrics before replacing your previous model.
           "@ | Set-Content package/README-PRECISION.txt
       - uses: actions/upload-artifact@v4
         with:
