@@ -23,10 +23,6 @@ on:
         required: true
         default: "4"
         type: string
-  push:
-    branches: [main]
-    paths: ["training/train_fortnite_models.py", ".github/workflows/train-fortnite-models.yml"]
-
 permissions:
   contents: read
 
