@@ -236,7 +236,7 @@ static void drawPreview(cv::Mat&im,const std::vector<Pose>&poses,const std::vect
  cv::putText(im,perf,{7,19},cv::FONT_HERSHEY_SIMPLEX,.48,cv::Scalar(65,245,100),1,cv::LINE_AA);
 }
 static void captureWorker(){
- bool captureReported=false;
+ bool captureReported=false,failureStatusReported=false;
  while(live){
   auto t=std::chrono::steady_clock::now();
   cv::Mat f;
@@ -253,10 +253,11 @@ static void captureWorker(){
     displayFrame=std::move(f);
    }
    if(!captureReported){char msg[160];std::snprintf(msg,sizeof(msg),"Screen capture active: %dx%d.",f.cols,f.rows);logMessage("INFO",msg);captureReported=true;}
+   failureStatusReported=false;
    if(wnd)InvalidateRect(wnd,nullptr,FALSE);
   }else{
    if(captureReported){logMessage("ERROR","Screen capture stopped returning frames.");captureReported=false;}
-   setStatus(L"Screen capture unavailable — check that the desktop is unlocked.");
+   if(!failureStatusReported){setStatus(L"Screen capture unavailable — check that the desktop is unlocked.");failureStatusReported=true;}
   }
   auto elapsed=std::chrono::steady_clock::now()-t;
   auto wait=std::chrono::milliseconds(25)-std::chrono::duration_cast<std::chrono::milliseconds>(elapsed);
