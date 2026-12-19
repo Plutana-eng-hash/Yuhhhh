@@ -26,6 +26,7 @@ static constexpr int S=640, K=17;
 static constexpr const wchar_t* DEFAULT_MODEL_URL=L"https://huggingface.co/prithivMLmods/YOLO26-ONNX/resolve/main/yolo26n-pose/yolo26n-pose.onnx";
 static const int EDGES[][2]={{5,6},{5,7},{7,9},{6,8},{8,10},{5,11},{6,12},{11,12},{11,13},{13,15},{12,14},{14,16},{0,1},{0,2},{1,3},{2,4}};
 struct Pose{cv::Rect box;cv::Point2f p[K];float c[K]{};float score=0.f;int track=0;};
+struct BoxDetection{cv::Rect box;float score=0.f;int classId=0;};
 struct PoseModuleConfig{uint32_t abi;const wchar_t* modelFile;const wchar_t* modelUrl;int inputSize;float personThreshold;float jointThreshold;int maxPeople;float nmsIou;float trackingIou;float jointSmoothing;float boxSmoothing;};
 using GetPoseModuleConfigFn=const PoseModuleConfig*(*)();
 static HMODULE precisionModule=nullptr;static const PoseModuleConfig* precisionConfig=nullptr;
@@ -33,7 +34,7 @@ static const wchar_t* selectedModelUrl=DEFAULT_MODEL_URL;
 static int inputSize=S,maxPeople=12;static float personThreshold=.32f,jointThreshold=.25f,nmsIou=.45f,trackingIou=.12f,jointSmoothing=.38f,boxSmoothing=.48f;
 static std::mutex captureLock;static cv::Mat latestCapture;static uint64_t captureSequence=0;
 static std::atomic<bool> live{true}; static std::mutex frameLock,statusLock;
-static cv::Mat displayFrame,underlayFrame; static std::vector<Pose> displayPoses; static std::wstring status=L"Starting…"; static std::atomic<int> latency{0},inferFps{0}; static HWND wnd=nullptr;
+static cv::Mat displayFrame,underlayFrame; static std::vector<Pose> displayPoses; static std::vector<BoxDetection> displayDetections; static std::wstring status=L"Starting…"; static std::atomic<int> latency{0},inferFps{0}; static HWND wnd=nullptr;
 
 static void setStatus(const std::wstring&s){{std::lock_guard<std::mutex>g(statusLock);status=s;}if(wnd)PostMessageW(wnd,WM_APP+1,0,0);}
 static std::wstring getStatus(){std::lock_guard<std::mutex>g(statusLock);return status;}
@@ -130,8 +131,60 @@ static std::vector<Pose> runPose(Ort::Session& session,const cv::Mat& im){
  for(const auto&p:candidates){bool overlap=false;for(const auto&q:kept)if(iou(p.box,q.box)>nmsIou){overlap=true;break;}if(!overlap)kept.push_back(p);if(kept.size()>=(size_t)maxPeople)break;}
  return kept;
 }
-static void drawPreview(cv::Mat&im,const std::vector<Pose>&poses,float sx,float sy){
+static std::vector<BoxDetection> runObjectDetector(Ort::Session& session,const cv::Mat& im){
+ const int side=S;const float scale=std::min(side/(float)im.cols,side/(float)im.rows);
+ int nw=std::max(1,(int)std::round(im.cols*scale)),nh=std::max(1,(int)std::round(im.rows*scale));
+ int px=(side-nw)/2,py=(side-nh)/2;
+ cv::Mat canvas(side,side,CV_8UC3,cv::Scalar(114,114,114)),rs;
+ cv::resize(im,rs,{nw,nh},0,0,cv::INTER_LINEAR);rs.copyTo(canvas({px,py,nw,nh}));
+ std::vector<float> input((size_t)3*side*side);
+ for(int y=0;y<side;y++){const cv::Vec3b*row=canvas.ptr<cv::Vec3b>(y);for(int x=0;x<side;x++){
+  const auto&v=row[x];size_t i=(size_t)y*side+x;
+  input[i]=(float)v[2]/255.f;input[(size_t)side*side+i]=(float)v[1]/255.f;input[(size_t)2*side*side+i]=(float)v[0]/255.f;
+ }}
+ std::array<int64_t,4> dims{1,3,side,side};
+ Ort::MemoryInfo mem=Ort::MemoryInfo::CreateCpu(OrtArenaAllocator,OrtMemTypeDefault);
+ Ort::Value tensor=Ort::Value::CreateTensor<float>(mem,input.data(),input.size(),dims.data(),dims.size());
+ Ort::AllocatorWithDefaultOptions allocator;auto in=session.GetInputNameAllocated(0,allocator);auto out=session.GetOutputNameAllocated(0,allocator);
+ const char* ins[]={in.get()};const char* outs[]={out.get()};
+ auto values=session.Run(Ort::RunOptions{nullptr},ins,&tensor,1,outs,1);
+ if(values.empty()||!values[0].IsTensor())return {};
+ auto shape=values[0].GetTensorTypeAndShapeInfo().GetShape();
+ if(shape.size()!=3||shape[0]!=1)return {};
+ const float* data=values[0].GetTensorData<float>();
+ const bool channelFirst=shape[1]<shape[2];
+ const int features=(int)(channelFirst?shape[1]:shape[2]);
+ const int count=(int)(channelFirst?shape[2]:shape[1]);
+ if(features<5||count<=0)return {};
+ auto at=[&](int i,int j)->float{return channelFirst?data[(size_t)j*count+i]:data[(size_t)i*features+j];};
+ std::vector<BoxDetection> found;std::vector<cv::Rect> boxes;std::vector<float> scores;
+ for(int i=0;i<count;i++){
+  float best=0.f;int cls=0;
+  for(int c=4;c<features;c++){float v=at(i,c);if(std::isfinite(v)&&v>best){best=v;cls=c-4;}}
+  if(best<.25f)continue;
+  float cx=at(i,0),cy=at(i,1),bw=at(i,2),bh=at(i,3);
+  if(!std::isfinite(cx)||!std::isfinite(cy)||!std::isfinite(bw)||!std::isfinite(bh)||bw<=1||bh<=1)continue;
+  int l=std::clamp((int)std::lround((cx-bw*.5f-px)/scale),0,im.cols-1);
+  int t=std::clamp((int)std::lround((cy-bh*.5f-py)/scale),0,im.rows-1);
+  int r=std::clamp((int)std::lround((cx+bw*.5f-px)/scale),0,im.cols-1);
+  int b=std::clamp((int)std::lround((cy+bh*.5f-py)/scale),0,im.rows-1);
+  if(r<=l||b<=t)continue;
+  found.push_back({cv::Rect(l,t,r-l,b-t),best,cls});
+ }
+ std::sort(found.begin(),found.end(),[](const BoxDetection&a,const BoxDetection&b){return a.score>b.score;});
+ std::vector<BoxDetection> kept;
+ for(const auto&d:found){bool overlap=false;for(const auto&k:kept)if(iou(d.box,k.box)>.45f){overlap=true;break;}if(!overlap)kept.push_back(d);if(kept.size()>=30)break;}
+ return kept;
+}
+static void drawPreview(cv::Mat&im,const std::vector<Pose>&poses,const std::vector<BoxDetection>&detections,float sx,float sy){
  auto point=[&](const cv::Point2f&p){return cv::Point(cvRound(p.x*sx),cvRound(p.y*sy));};
+ for(const auto&d:detections){
+  cv::Rect r(cvRound(d.box.x*sx),cvRound(d.box.y*sy),std::max(1,cvRound(d.box.width*sx)),std::max(1,cvRound(d.box.height*sy)));
+  cv::rectangle(im,r,cv::Scalar(0,165,255),2,cv::LINE_AA);
+  char tag[48];std::snprintf(tag,sizeof(tag),"FORTNITE %d%%", (int)std::lround(d.score*100.f));
+  cv::putText(im,tag,{std::max(2,r.x),std::max(14,r.y-4)},cv::FONT_HERSHEY_SIMPLEX,.4,cv::Scalar(0,0,0),3,cv::LINE_AA);
+  cv::putText(im,tag,{std::max(2,r.x),std::max(14,r.y-4)},cv::FONT_HERSHEY_SIMPLEX,.4,cv::Scalar(0,190,255),1,cv::LINE_AA);
+ }
  for(const auto&p:poses){
   cv::Rect r(cvRound(p.box.x*sx),cvRound(p.box.y*sy),std::max(1,cvRound(p.box.width*sx)),std::max(1,cvRound(p.box.height*sy)));
   cv::rectangle(im,r,cv::Scalar(45,235,70),1,cv::LINE_AA);
@@ -217,19 +270,30 @@ static void worker(){
    cpuOptions.SetInterOpNumThreads(1);
    session=std::make_unique<Ort::Session>(env,model.c_str(),cpuOptions);
   }
+  // Optional Fortnite detector sidecar: place fortnite-skin-detector.onnx beside the EXE.
+  // It draws object boxes only; it does not generate skeleton joints.
+  std::unique_ptr<Ort::Session> fortniteSession;
+  fs::path fortnitePath=dir/L"fortnite-skin-detector.onnx";
+  if(fs::exists(fortnitePath)&&fs::file_size(fortnitePath)>1000000){
+   try{Ort::SessionOptions detOptions;detOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+    detOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);detOptions.SetIntraOpNumThreads(1);detOptions.SetInterOpNumThreads(1);
+    fortniteSession=std::make_unique<Ort::Session>(env,fortnitePath.c_str(),detOptions);
+   }catch(const Ort::Exception&){fortniteSession.reset();}
+  }
   // Warm up once so the first visible frame does not pay the model initialization cost.
   cv::Mat warm(inputSize,inputSize,CV_8UC3,cv::Scalar(114,114,114));
   (void)runPose(*session,warm);
   setStatus(gpuActive?L"Live • DirectML GPU acceleration":L"Live • ONNX Runtime CPU fallback");
-  uint64_t seen=0;int completed=0;auto fpsWindow=std::chrono::steady_clock::now();
+  uint64_t seen=0;int completed=0,detectorTick=0;std::vector<BoxDetection> latestDetections;auto fpsWindow=std::chrono::steady_clock::now();
   while(live){cv::Mat f;uint64_t seq=0;{std::lock_guard<std::mutex>g(captureLock);seq=captureSequence;if(seq!=seen&&!latestCapture.empty())f=latestCapture.clone();}
    if(f.empty()){std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;}
    seen=seq;auto t=std::chrono::steady_clock::now();auto poses=smoothPoses(runPose(*session,f));
+   if(fortniteSession&&((detectorTick++%3)==0)){try{latestDetections=runObjectDetector(*fortniteSession,f);}catch(const Ort::Exception&){latestDetections.clear();}}
    latency=(int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-t).count();
    ++completed;auto now=std::chrono::steady_clock::now();if(now-fpsWindow>=std::chrono::seconds(1)){
     inferFps=completed;completed=0;fpsWindow=now;
    }
-   {std::lock_guard<std::mutex>g(frameLock);displayFrame=std::move(f);displayPoses=std::move(poses);}
+   {std::lock_guard<std::mutex>g(frameLock);displayFrame=std::move(f);displayPoses=std::move(poses);displayDetections=latestDetections;}
    if(wnd)InvalidateRect(wnd,nullptr,FALSE);
   }
  }catch(const Ort::Exception&e){std::string msg=e.what();std::wstring ws(msg.begin(),msg.end());setStatus(L"ONNX Runtime error: "+ws);}
@@ -239,15 +303,15 @@ static void worker(){
 }
 static void paint(HWND h,HDC dc){
  RECT rc{};GetClientRect(h,&rc);FillRect(dc,&rc,(HBRUSH)GetStockObject(BLACK_BRUSH));
- cv::Mat frame;std::vector<Pose> poses;
- {std::lock_guard<std::mutex>g(frameLock);if(!displayFrame.empty())frame=displayFrame.clone();poses=displayPoses;}
+ cv::Mat frame;std::vector<Pose> poses;std::vector<BoxDetection> detections;
+ {std::lock_guard<std::mutex>g(frameLock);if(!displayFrame.empty())frame=displayFrame.clone();poses=displayPoses;detections=displayDetections;}
  RECT box{5,5,rc.right-5,rc.bottom-5};int bw=box.right-box.left,bh=box.bottom-box.top;
  if(frame.empty()){SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(220,230,240));const wchar_t*msg=L"Starting screen capture…";TextOutW(dc,12,12,msg,(int)wcslen(msg));return;}
  double scale=std::min(bw/(double)frame.cols,bh/(double)frame.rows);
  int dw=std::max(1,(int)std::lround(frame.cols*scale)),dh=std::max(1,(int)std::lround(frame.rows*scale));
  int dx=box.left+(bw-dw)/2,dy=box.top+(bh-dh)/2;
  cv::Mat view;cv::resize(frame,view,cv::Size(dw,dh),0,0,scale<1.0?cv::INTER_AREA:cv::INTER_CUBIC);
- drawPreview(view,poses,(float)dw/frame.cols,(float)dh/frame.rows);
+ drawPreview(view,poses,detections,(float)dw/frame.cols,(float)dh/frame.rows);
  int stride=(dw*3+3)&~3;std::vector<unsigned char>dib((size_t)stride*dh,0);
  for(int y=0;y<dh;y++)memcpy(dib.data()+(size_t)y*stride,view.ptr(y),(size_t)dw*3);
  BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=dw;bi.bmiHeader.biHeight=-dh;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=24;bi.bmiHeader.biCompression=BI_RGB;
