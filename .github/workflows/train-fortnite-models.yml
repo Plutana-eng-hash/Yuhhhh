@@ -67,6 +67,9 @@ jobs:
           path: |
             fortnite-training-output/fortnite-yolo11m.onnx
             fortnite-training-output/fortnite-yolo11m-best.pt
+            fortnite-training-output/fortnite-skin-detector.onnx
+            fortnite-training-output/fortnite-skin-detector-best.pt
+            fortnite-training-output/skin-detect-runs/fortnite-skin-9835/
             fortnite-training-output/fortnite-character-rarity.onnx
             fortnite-training-output/fortnite-character-rarity-best.pt
             fortnite-training-output/metrics.json
