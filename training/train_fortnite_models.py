@@ -117,6 +117,31 @@ def main() -> None:
     shutil.copy2(detect_onnx, out / "fortnite-yolo11m.onnx")
     shutil.copy2(detect_best, out / "fortnite-yolo11m-best.pt")
 
+    # Train separately: this dataset has one skin class, unlike the head/player source.
+    print("Downloading gh2stware x aimhub Fortnite dataset (9,835 source images)...")
+    skin_project = rf.workspace("gh2stware-x-aimhub").project("fortnite-z7hzn")
+    skin_version = skin_project.version(1)
+    skin_downloaded = Path(skin_version.download("yolov11").location)
+    skin_yaml = skin_downloaded / "data.yaml"
+    if not skin_yaml.is_file():
+        raise RuntimeError(f"Large Fortnite export missing data.yaml: {skin_downloaded}")
+    skin_detector = YOLO(weights)
+    skin_detector.train(data=str(skin_yaml), epochs=args.epochs, imgsz=args.imgsz, batch=args.batch,
+        device=device, workers=args.workers, project=str(out / "skin-detect-runs"),
+        name="fortnite-skin-9835", exist_ok=True, patience=max(3, args.epochs // 3),
+        amp=not cpu, cache=False, seed=43, deterministic=True, plots=True,
+        save=True, optimizer="AdamW", cos_lr=True, close_mosaic=min(10, args.epochs))
+    skin_best = out / "skin-detect-runs" / "fortnite-skin-9835" / "weights" / "best.pt"
+    if not skin_best.is_file():
+        raise RuntimeError(f"Large Fortnite detector did not produce {skin_best}")
+    skin_model = YOLO(str(skin_best))
+    skin_metrics = skin_model.val(data=str(skin_yaml), imgsz=args.imgsz, device=device)
+    skin_onnx = Path(skin_model.export(format="onnx", imgsz=args.imgsz, opset=17, dynamic=False, simplify=False, device="cpu"))
+    if not skin_onnx.is_file() or skin_onnx.stat().st_size < 1000000:
+        raise RuntimeError("Large Fortnite detector ONNX export missing or unexpectedly small.")
+    shutil.copy2(skin_onnx, out / "fortnite-skin-detector.onnx")
+    shutil.copy2(skin_best, out / "fortnite-skin-detector-best.pt")
+
     print("Preparing the separate Fortnite character-rarity classifier dataset...")
     classifier_data = out / "character-rarity-data"
     classifier_summary = prepare_character_rarity_dataset(classifier_data)
@@ -156,7 +181,19 @@ def main() -> None:
             "dataset_rows": classifier_summary,
             "task": "image-level rarity classification only; not player detection or pose estimation",
         },
-        "warning": "The detector predicts boxes/classes, not skeleton joints. The rarity classifier predicts image-level rarity, not player locations.",
+        "large_skin_detector": {
+            "base": "jparedesDS/fortnite-yolo11m",
+            "dataset": "gh2stware-x-aimhub/fortnite-z7hzn version 1",
+            "dataset_license": "CC BY 4.0",
+            "source_images": 9835,
+            "export_split_counts": {"train": 20664, "validation": 1967, "test": 980},
+            "precision": float(skin_metrics.box.mp),
+            "recall": float(skin_metrics.box.mr),
+            "map50": float(skin_metrics.box.map50),
+            "map50_95": float(skin_metrics.box.map),
+            "task": "single-class Fortnite skin/player-region boxes, separate label taxonomy",
+        },
+        "warning": "Detectors predict boxes, not skeleton joints. The rarity classifier predicts image-level rarity. Roboflow export split counts include augmented/exported samples, not unique source images.",
     }
     (out / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
     print(json.dumps(metrics, indent=2))
