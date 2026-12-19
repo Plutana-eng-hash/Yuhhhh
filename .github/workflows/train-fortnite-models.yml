@@ -1,30 +1,10 @@
 name: Train Fortnite 9,835-Image Detector
+
 on:
   workflow_dispatch:
-    inputs:
-      epochs:
-        description: Training epochs (20 is a practical CPU-runner default)
-        required: true
-        default: "20"
-        type: string
-      imgsz:
-        description: Fixed at 640 to match native EXE
-        required: true
-        default: "640"
-        type: choice
-        options: ["640"]
-      batch:
-        description: Batch size (CPU automatically caps at 4)
-        required: true
-        default: "8"
-        type: string
 
 permissions:
   contents: read
-
-concurrency:
-  group: yuhhhh-fortnite-9835-training
-  cancel-in-progress: false
 
 jobs:
   train:
@@ -33,6 +13,7 @@ jobs:
     env:
       ROBOFLOW_API_KEY: ${{ secrets.ROBOFLOW_API_KEY }}
       YOLO_CONFIG_DIR: ${{ runner.temp }}/ultralytics
+      YOLO_VERBOSE: "true"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -64,12 +45,7 @@ jobs:
           df -h
 
       - name: Train the 9,835-image Fortnite detector and export ONNX
-        run: |
-          python training/train_fortnite_models.py \
-            --epochs "${{ inputs.epochs || '20' }}" \
-            --imgsz "${{ inputs.imgsz || '640' }}" \
-            --batch "${{ inputs.batch || '8' }}" \
-            --device auto --workers 2
+        run: python training/train_fortnite_models.py --epochs 20 --imgsz 640 --batch 8 --device auto --workers 2
 
       - name: Verify model outputs
         shell: bash
@@ -82,8 +58,7 @@ jobs:
           p = "fortnite-training-output/fortnite-skin-detector.onnx"
           assert os.path.getsize(p) > 1_000_000, "ONNX model unexpectedly small"
           with open("fortnite-training-output/metrics.json", encoding="utf-8") as f:
-              m = json.load(f)
-          print(json.dumps(m, indent=2))
+              print(json.dumps(json.load(f), indent=2))
           PY
 
       - name: Upload trained Fortnite model
