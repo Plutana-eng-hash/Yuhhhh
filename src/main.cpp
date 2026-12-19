@@ -44,7 +44,7 @@ static void logMessage(const char* level,const char* message){
 static void logWide(const char* level,const std::wstring& message){
  if(message.empty()){logMessage(level,"");return;}
  int n=WideCharToMultiByte(CP_UTF8,0,message.data(),(int)message.size(),nullptr,0,nullptr,nullptr);
- std::string utf8((size_t)std::max(0,n),'\\0');
+ std::string utf8((size_t)std::max(0,n),'\0');
  if(n>0)WideCharToMultiByte(CP_UTF8,0,message.data(),(int)message.size(),utf8.data(),n,nullptr,nullptr);
  logMessage(level,utf8.c_str());
 }
