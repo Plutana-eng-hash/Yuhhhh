@@ -1,105 +1,87 @@
-name: Train Fortnite Pose Module (Model-Assisted Dataset)
+name: Build Pose ONNX Module
 on:
-  push:
-    branches: [main]
-    paths: [".github/workflows/train-fortnite-pose-module.yml", "training/create_fortnite_pseudo_pose.py"]
+  # Manual only: pushes must never interrupt a long-running model job.
   workflow_dispatch:
     inputs:
-      epochs:
-        description: Fine-tuning epochs
+      model_size:
+        description: Pretrained pose model size
         required: true
-        default: "4"
-        type: string
-      confidence:
-        description: Teacher detection confidence threshold
-        required: true
-        default: "0.45"
-        type: string
+        default: "n"
+        type: choice
+        options: ["n", "s"]
 permissions:
   contents: read
 concurrency:
-  group: yuhhhh-fortnite-pose-pseudo-training
+  group: yuhhhh-pose-onnx-manual
   cancel-in-progress: false
 jobs:
-  train:
-    # Set repository variable FORTNITE_GPU_RUNNER to the exact name of an enabled GPU larger runner.
-    # Without it, use the standard CPU runner (CUDA auto-detection safely falls back). 
-    runs-on: ${{ vars.FORTNITE_GPU_RUNNER || 'ubuntu-latest' }}
-    timeout-minutes: 180
-    env:
-      ROBOFLOW_API_KEY: ${{ secrets.ROBOFLOW_API_KEY }}
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install training dependencies
+          cache: pip
+      - name: Install pinned export and validation dependencies
         run: |
           python -m pip install --upgrade pip
-          if nvidia-smi >/dev/null 2>&1; then
-            echo "GPU detected; installing CUDA 12.4 PyTorch wheels"
-            python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
-            echo "TRAIN_DEVICE=0" >> "$GITHUB_ENV"
-            echo "TRAIN_BATCH=8" >> "$GITHUB_ENV"
-            echo "TRAIN_AMP=true" >> "$GITHUB_ENV"
-          else
-            echo "No NVIDIA GPU detected; using CPU PyTorch"
-            python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-            echo "TRAIN_DEVICE=cpu" >> "$GITHUB_ENV"
-            echo "TRAIN_BATCH=8" >> "$GITHUB_ENV"
-            echo "TRAIN_AMP=false" >> "$GITHUB_ENV"
-          fi
-          python -m pip install ultralytics roboflow pyyaml
-      - name: Download Fortnite images
+          python -m pip install "ultralytics==8.4.250" "onnxruntime==1.24.4" "onnx>=1.17,<2"
+      - name: Export pretrained general human-pose model
+        env:
+          MODEL_SIZE: ${{ inputs.model_size || 'n' }}
         run: |
           python - <<'PY'
           import os
-          from roboflow import Roboflow
-          key = os.environ.get("ROBOFLOW_API_KEY", "").strip()
-          if not key:
-              raise SystemExit("Missing repository Actions secret ROBOFLOW_API_KEY")
-          location = Roboflow(api_key=key).workspace("gh2stware-x-aimhub").project("fortnite-z7hzn").version(1).download("yolov11").location
-          print(f"Dataset downloaded to {location}")
-          with open("dataset-location.txt", "w", encoding="utf-8") as f:
-              f.write(location)
-          PY
-      - name: Generate conservative teacher pose labels
-        run: |
-          DATASET_DIR="$(cat dataset-location.txt)"
-          python training/create_fortnite_pseudo_pose.py --source "$DATASET_DIR" --output fortnite-pseudo-pose --confidence "${{ inputs.confidence || '0.45' }}" --joint-confidence 0.35 --imgsz 416 --batch "$TRAIN_BATCH" --max-train-images 3000 --max-val-images 600 --device "$TRAIN_DEVICE"
-      - name: Fine-tune Fortnite pose model
-        run: |
-          yolo pose train model=yolo26n-pose.pt data=fortnite-pseudo-pose/data.yaml epochs=${{ inputs.epochs || '4' }} imgsz=416 batch=${TRAIN_BATCH} workers=2 device=${TRAIN_DEVICE} patience=2 cache=False amp=${TRAIN_AMP} seed=71 deterministic=False plots=False save=True project=fortnite-pose-runs name=fortnite-pseudo-finetune
-      - name: Export and verify module model
-        run: |
-          python - <<'PY'
-          import json, shutil
           from pathlib import Path
           from ultralytics import YOLO
-          run = Path("fortnite-pose-runs/fortnite-pseudo-finetune/weights/best.pt")
-          if not run.is_file():
-              raise SystemExit(f"Trained checkpoint missing: {run}")
-          model = YOLO(str(run))
-          exported = Path(model.export(format="onnx", imgsz=640, opset=17, dynamic=False, simplify=False, device="cpu"))
-          if not exported.is_file() or exported.stat().st_size < 1_000_000:
-              raise SystemExit("ONNX export missing or unexpectedly small")
-          out = Path("fortnite-pose-module")
-          out.mkdir(exist_ok=True)
-          shutil.copy2(exported, out / "fortnite-pose.onnx")
-          shutil.copy2(run, out / "fortnite-pose-best.pt")
+          size = os.environ["MODEL_SIZE"]
+          if size not in {"n", "s"}:
+              raise SystemExit("Unsupported model size")
+          weights = f"yolo26{size}-pose.pt"
+          print(f"Loading official pretrained general pose weights: {weights}", flush=True)
+          model = YOLO(weights)
+          out = Path(model.export(format="onnx", imgsz=640, opset=17, dynamic=False, simplify=False, device="cpu"))
+          target = Path("pose-onnx-module")
+          target.mkdir(exist_ok=True)
+          import shutil
+          shutil.copy2(out, target / f"yolo26{size}-pose.onnx")
+          print(f"Exported ONNX: {target / f'yolo26{size}-pose.onnx'} ({(target / f'yolo26{size}-pose.onnx').stat().st_size:,} bytes)", flush=True)
+          PY
+      - name: Validate ONNX model with CPU inference
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          import numpy as np
+          import onnxruntime as ort
+          files = list(Path("pose-onnx-module").glob("*.onnx"))
+          if len(files) != 1 or files[0].stat().st_size < 1_000_000:
+              raise SystemExit("ONNX output is missing or unexpectedly small")
+          session = ort.InferenceSession(str(files[0]), providers=["CPUExecutionProvider"])
+          inp = session.get_inputs()[0]
+          shape = [int(x) if isinstance(x, int) else 1 for x in inp.shape]
+          if len(shape) != 4 or shape[1] != 3:
+              raise SystemExit(f"Unexpected model input shape: {shape}")
+          outputs = session.run(None, {inp.name: np.zeros(shape, dtype=np.float32)})
+          if not outputs or not np.isfinite(outputs[0]).all():
+              raise SystemExit("ONNX inference returned no output or non-finite values")
           report = {
-              "model": "YOLO26n-pose fine-tuned on sampled Fortnite imagery",
-              "training": "teacher-generated pseudo-labels; not human-verified ground truth",
-              "pseudo_dataset": "fortnite-pseudo-pose/data.yaml",
-              "onnx_bytes": (out / "fortnite-pose.onnx").stat().st_size,
-              "deployment": "Place fortnite-pose.onnx beside Yuhhhh.exe; the EXE prefers it and falls back to yolo26s-pose.onnx."
+              "file": files[0].name,
+              "bytes": files[0].stat().st_size,
+              "input": inp.name,
+              "input_shape": shape,
+              "output_shapes": [list(x.shape) for x in outputs],
+              "runtime_test": "passed on CPU",
+              "model_scope": "general COCO human-pose estimation; not Fortnite-specific and not trained on Fortnite imagery"
           }
-          (out / "TRAINING-NOTES.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-          print(json.dumps(report, indent=2))
+          Path("pose-onnx-module/BUILD-INFO.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+          print(json.dumps(report, indent=2), flush=True)
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: Yuhhhh-Fortnite-Pose-Module
-          path: fortnite-pose-module/
+          name: Yuhhhh-General-Pose-ONNX
+          path: pose-onnx-module/
           if-no-files-found: error
           retention-days: 30
