@@ -20,6 +20,7 @@
 #include <limits>
 #include <array>
 #include <memory>
+#include <ctime>
 
 namespace fs=std::filesystem;
 static constexpr int S=640, K=17;
@@ -31,8 +32,33 @@ static int inputSize=S,maxPeople=16;static float personThreshold=.15f,jointThres
 static std::mutex captureLock;static cv::Mat latestCapture;static uint64_t captureSequence=0;
 static std::atomic<bool> live{true}; static std::mutex frameLock,statusLock;
 static cv::Mat displayFrame,underlayFrame; static std::vector<Pose> displayPoses; static std::vector<BoxDetection> displayDetections; static std::wstring status=L"Starting…"; static std::atomic<int> latency{0},inferFps{0}; static HWND wnd=nullptr;
-
-static void setStatus(const std::wstring&s){{std::lock_guard<std::mutex>g(statusLock);status=s;}if(wnd)PostMessageW(wnd,WM_APP+1,0,0);}
+static std::mutex logLock;
+static void logMessage(const char* level,const char* message){
+ std::lock_guard<std::mutex> guard(logLock);
+ SYSTEMTIME now{};GetLocalTime(&now);
+ char line[4096]{};
+ std::snprintf(line,sizeof(line),"[%02u:%02u:%02u.%03u] [%s] %s\r\n",now.wHour,now.wMinute,now.wSecond,now.wMilliseconds,level,message?message:"");
+ OutputDebugStringA(line);
+ if(GetStdHandle(STD_OUTPUT_HANDLE))std::fputs(line,stdout),std::fflush(stdout);
+}
+static void logWide(const char* level,const std::wstring& message){
+ if(message.empty()){logMessage(level,"");return;}
+ int n=WideCharToMultiByte(CP_UTF8,0,message.data(),(int)message.size(),nullptr,0,nullptr,nullptr);
+ std::string utf8((size_t)std::max(0,n),'\\0');
+ if(n>0)WideCharToMultiByte(CP_UTF8,0,message.data(),(int)message.size(),utf8.data(),n,nullptr,nullptr);
+ logMessage(level,utf8.c_str());
+}
+static void initDebugConsole(){
+ if(!AllocConsole())return;
+ SetConsoleTitleW(L"Plt - Debug Output");
+ FILE* stream=nullptr;
+ freopen_s(&stream,"CONOUT$","w",stdout);
+ freopen_s(&stream,"CONOUT$","w",stderr);
+ SetConsoleOutputCP(CP_UTF8);
+ logMessage("INFO","Plt debug console started.");
+ logMessage("INFO","Diagnostics: capture, model loading, inference, provider and errors.");
+}
+static void setStatus(const std::wstring&s){{std::lock_guard<std::mutex>g(statusLock);status=s;}logWide("STATUS",s);if(wnd)PostMessageW(wnd,WM_APP+1,0,0);}
 static std::wstring getStatus(){std::lock_guard<std::mutex>g(statusLock);return status;}
 static fs::path exeDir(){wchar_t p[MAX_PATH]{};GetModuleFileNameW(nullptr,p,MAX_PATH);return fs::path(p).parent_path();}
 static bool getModel(const fs::path&p,const wchar_t*url){
@@ -210,6 +236,7 @@ static void drawPreview(cv::Mat&im,const std::vector<Pose>&poses,const std::vect
  cv::putText(im,perf,{7,19},cv::FONT_HERSHEY_SIMPLEX,.48,cv::Scalar(65,245,100),1,cv::LINE_AA);
 }
 static void captureWorker(){
+ bool captureReported=false;
  while(live){
   auto t=std::chrono::steady_clock::now();
   cv::Mat f;
@@ -225,8 +252,10 @@ static void captureWorker(){
     std::lock_guard<std::mutex>g(frameLock);
     displayFrame=std::move(f);
    }
+   if(!captureReported){char msg[160];std::snprintf(msg,sizeof(msg),"Screen capture active: %dx%d.",f.cols,f.rows);logMessage("INFO",msg);captureReported=true;}
    if(wnd)InvalidateRect(wnd,nullptr,FALSE);
   }else{
+   if(captureReported){logMessage("ERROR","Screen capture stopped returning frames.");captureReported=false;}
    setStatus(L"Screen capture unavailable — check that the desktop is unlocked.");
   }
   auto elapsed=std::chrono::steady_clock::now()-t;
@@ -249,9 +278,11 @@ static std::vector<Pose> smoothPoses(const std::vector<Pose>&in){
 }
 static void worker(){
  try{
-  auto dir=exeDir();fs::path model=dir/L"fortnite-pose.onnx";
+  auto dir=exeDir();logWide("INFO",L"Executable directory: "+dir.wstring());fs::path model=dir/L"fortnite-pose.onnx";
   if(!fs::exists(model)||fs::file_size(model)<1000000){model=dir/L"yolo26s-pose.onnx";setStatus(L"Fortnite pose model not found — using general pose model…");}else{setStatus(L"Loading Fortnite-trained pose model…");}
-  if(!getModel(model,DEFAULT_MODEL_URL)){setStatus(L"Pose model download failed — check internet.");return;}
+  logWide("INFO",L"Selected pose model: "+model.wstring());
+  if(!getModel(model,DEFAULT_MODEL_URL)){logMessage("ERROR","Pose model download failed.");setStatus(L"Pose model download failed — check internet.");return;}
+  logMessage("INFO","Pose model file is present; creating ONNX Runtime session.");
   Ort::Env env(ORT_LOGGING_LEVEL_WARNING,"Yuhhhh");
   Ort::SessionOptions gpuOptions;gpuOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
   gpuOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);gpuOptions.SetIntraOpNumThreads(1);gpuOptions.SetInterOpNumThreads(1);
@@ -262,7 +293,9 @@ static void worker(){
   }catch(const Ort::Exception&){
    setStatus(L"GPU provider unavailable — switching to CPU…");
   }
+  if(session)logMessage("INFO","DirectML GPU execution provider initialized.");
   if(!session){
+   logMessage("WARN","DirectML initialization failed; falling back to CPU.");
    Ort::SessionOptions cpuOptions;cpuOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
    cpuOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
    cpuOptions.SetIntraOpNumThreads(std::clamp((int)std::thread::hardware_concurrency()/2,1,4));
@@ -274,16 +307,16 @@ static void worker(){
   std::unique_ptr<Ort::Session> fortniteSession;
   fs::path fortnitePath=dir/L"fortnite-skin-detector.onnx";
   if(fs::exists(fortnitePath)&&fs::file_size(fortnitePath)>1000000){
-   try{Ort::SessionOptions detOptions;detOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+   try{logMessage("INFO","Loading optional Fortnite object detector sidecar.");Ort::SessionOptions detOptions;detOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
     detOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);detOptions.SetIntraOpNumThreads(1);detOptions.SetInterOpNumThreads(1);
-    fortniteSession=std::make_unique<Ort::Session>(env,fortnitePath.c_str(),detOptions);
-   }catch(const Ort::Exception&){fortniteSession.reset();}
-  }
+    fortniteSession=std::make_unique<Ort::Session>(env,fortnitePath.c_str(),detOptions);logMessage("INFO","Fortnite object detector loaded.");
+   }catch(const Ort::Exception&e){logWide("ERROR",std::wstring(e.what(),e.what()+std::strlen(e.what())));fortniteSession.reset();}
+  }else logMessage("INFO","Optional fortnite-skin-detector.onnx not found; object-box detection is disabled.");
   // Warm up once so the first visible frame does not pay the model initialization cost.
   cv::Mat warm(inputSize,inputSize,CV_8UC3,cv::Scalar(114,114,114));
   (void)runPose(*session,warm);
   setStatus(gpuActive?L"Live • DirectML GPU acceleration":L"Live • ONNX Runtime CPU fallback");
-  uint64_t seen=0;int completed=0,detectorTick=0;std::vector<BoxDetection> latestDetections;auto fpsWindow=std::chrono::steady_clock::now();
+  uint64_t seen=0;int completed=0,detectorTick=0;std::vector<BoxDetection> latestDetections;auto fpsWindow=std::chrono::steady_clock::now();auto diagnosticWindow=fpsWindow;
   while(live){cv::Mat f;uint64_t seq=0;{std::lock_guard<std::mutex>g(captureLock);seq=captureSequence;if(seq!=seen&&!latestCapture.empty())f=latestCapture.clone();}
    if(f.empty()){std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;}
    seen=seq;auto t=std::chrono::steady_clock::now();auto poses=smoothPoses(runPose(*session,f));
@@ -292,12 +325,16 @@ static void worker(){
    ++completed;auto now=std::chrono::steady_clock::now();if(now-fpsWindow>=std::chrono::seconds(1)){
     inferFps=completed;completed=0;fpsWindow=now;
    }
+   if(now-diagnosticWindow>=std::chrono::seconds(5)){
+    char msg[256];std::snprintf(msg,sizeof(msg),"Inference: %d FPS, %d ms, %zu pose(s), %zu object box(es).",inferFps.load(),latency.load(),poses.size(),latestDetections.size());logMessage("INFO",msg);diagnosticWindow=now;
+   }
    {std::lock_guard<std::mutex>g(frameLock);displayFrame=std::move(f);displayPoses=std::move(poses);displayDetections=latestDetections;}
    if(wnd)InvalidateRect(wnd,nullptr,FALSE);
   }
- }catch(const Ort::Exception&e){std::string msg=e.what();std::wstring ws(msg.begin(),msg.end());setStatus(L"ONNX Runtime error: "+ws);}
- catch(const cv::Exception&e){std::string msg=e.what();std::wstring ws(msg.begin(),msg.end());setStatus(L"Vision error: "+ws);}
- catch(...){setStatus(L"Unexpected native error");}
+ }catch(const Ort::Exception&e){std::string msg=e.what();logMessage("ERROR",msg.c_str());std::wstring ws(msg.begin(),msg.end());setStatus(L"ONNX Runtime error: "+ws);}
+ catch(const cv::Exception&e){std::string msg=e.what();logMessage("ERROR",msg.c_str());std::wstring ws(msg.begin(),msg.end());setStatus(L"Vision error: "+ws);}
+ catch(const std::exception&e){logMessage("FATAL",e.what());setStatus(L"Unexpected native error");}
+ catch(...){logMessage("FATAL","Unknown native exception.");setStatus(L"Unexpected native error");}
 }
 static void paint(HWND h,HDC dc){
  RECT rc{};GetClientRect(h,&rc);int width=rc.right-rc.left,height=rc.bottom-rc.top;
@@ -333,6 +370,8 @@ static void paint(HWND h,HDC dc){
 }
 static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){if(m==WM_PAINT){PAINTSTRUCT p;HDC d=BeginPaint(h,&p);paint(h,d);EndPaint(h,&p);return 0;}if(m==WM_ERASEBKGND)return 1;if(m==WM_APP+1){InvalidateRect(h,nullptr,FALSE);return 0;}if(m==WM_DESTROY){live=false;PostQuitMessage(0);return 0;}return DefWindowProcW(h,m,w,l);}
 int WINAPI wWinMain(HINSTANCE i,HINSTANCE,PWSTR,int show){
+ initDebugConsole();
+ logMessage("INFO","Application startup.");
  SetProcessDPIAware();
  // Save a clean desktop image before the preview window exists; the app window
  // is replaced with this underlay in subsequent captures to avoid self-detection.
@@ -340,7 +379,8 @@ int WINAPI wWinMain(HINSTANCE i,HINSTANCE,PWSTR,int show){
  WNDCLASSEXW c{sizeof(c)};c.lpfnWndProc=proc;c.hInstance=i;c.hCursor=LoadCursor(nullptr,IDC_ARROW);c.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);c.lpszClassName=L"YuhhhhNative";RegisterClassExW(&c);
  DWORD style=WS_OVERLAPPEDWINDOW;RECT wr{0,0,380,350};AdjustWindowRect(&wr,style,FALSE);
  wnd=CreateWindowExW(0,c.lpszClassName,L"Plt",style,CW_USEDEFAULT,CW_USEDEFAULT,wr.right-wr.left,wr.bottom-wr.top,nullptr,nullptr,i,nullptr);
- if(!wnd)return 1;SetWindowDisplayAffinity(wnd,WDA_EXCLUDEFROMCAPTURE);ShowWindow(wnd,show);UpdateWindow(wnd);
+ if(!wnd){logMessage("FATAL","CreateWindowExW failed.");return 1;}SetWindowDisplayAffinity(wnd,WDA_EXCLUDEFROMCAPTURE);ShowWindow(wnd,show);UpdateWindow(wnd);
+ logMessage("INFO","Preview window created (380x350 client target).");
  std::thread cap(captureWorker);std::thread infer(worker);MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
  live=false;if(cap.joinable())cap.join();if(infer.joinable())infer.join();return 0;
 }
