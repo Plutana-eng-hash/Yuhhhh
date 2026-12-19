@@ -18,7 +18,7 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=2)
     args = parser.parse_args()
 
-    if args.epochs < 1 or args.imgsz not in (512, 640) or args.batch < 1 or args.workers < 0:
+    if args.epochs < 1 or args.imgsz != 640 or args.batch < 1 or args.workers < 0:
         raise SystemExit("Invalid training settings.")
 
     api_key = os.environ.get("ROBOFLOW_API_KEY", "").strip()
