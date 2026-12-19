@@ -77,6 +77,14 @@ A separate manual workflow, **Train Fortnite Detection Models**, uses the three 
 - **Horia Cobzaru's Roboflow Fortnite Dataset v1** is an object-detection dataset under CC BY 4.0. It contains 1,340 images: 1,174 train and 166 validation, with no test split and no preprocessing/augmentation applied. It exports in YOLOv11/YOLO26 formats. The workflow fine-tunes the YOLO11m checkpoint on this version and exports ONNX plus metrics.
 - **olly4/fortnite_characters** is a 1,638-row, approximately 202 MB image/text dataset. Its descriptions include character names and rarity labels. The workflow separately prepares an image-level rarity classifier. This classifier does not locate players or estimate body joints.
 
+### Added 9,835-image Fortnite dataset
+
+The workflow also downloads **gh2stware x aimhub's Fortnite dataset v1** (9,835 source images, CC BY 4.0): https://universe.roboflow.com/gh2stware-x-aimhub/fortnite-z7hzn/dataset/1
+
+It trains a second detector separately and exports `fortnite-skin-detector.onnx` plus its `.pt` weights. This dataset has one `fortnite skin detector` class, so it is deliberately **not merged** with the Horia dataset's head/player labels. The Roboflow version page lists 20,664 train, 1,967 validation, and 980 test exported samples; those split totals include generated/augmented export samples and should not be described as 23,611 unique source images.
+
+Both detector outputs are included in the workflow artifact. They are bounding-box models, not pose/keypoint models, and the current native EXE still needs an integration change before it can load either detector.
+
 ### Required repository Actions secrets
 
 Before running the Fortnite workflow, add:
