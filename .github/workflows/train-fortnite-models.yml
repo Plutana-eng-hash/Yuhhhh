@@ -1,6 +1,11 @@
 name: Train Fortnite 9,835-Image Detector
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "training/train_fortnite_models.py"
+      - ".github/workflows/train-fortnite-models.yml"
   workflow_dispatch:
 
 permissions:
