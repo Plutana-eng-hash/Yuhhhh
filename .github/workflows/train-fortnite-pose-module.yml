@@ -1,5 +1,8 @@
 name: Train Fortnite Pose Module (Model-Assisted Dataset)
 on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/train-fortnite-pose-module.yml", "training/create_fortnite_pseudo_pose.py"]
   workflow_dispatch:
     inputs:
       epochs:
