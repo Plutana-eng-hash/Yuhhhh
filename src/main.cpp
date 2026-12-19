@@ -172,13 +172,31 @@ static std::vector<Pose> smoothPoses(const std::vector<Pose>&in){
 static void worker(){
  try{
   auto dir=exeDir();fs::path model=dir/L"yolo26n-pose.onnx";
-  if(fs::exists(dir/L"enable_precision_module.txt")){
-   precisionModule=LoadLibraryW((dir/L"YuhhhhPosePrecision.dll").c_str());
-   if(precisionModule){auto get=(GetPoseModuleConfigFn)GetProcAddress(precisionModule,"YuhhhhGetPoseModuleConfig");
-    if(get){precisionConfig=get();if(precisionConfig&&precisionConfig->abi==1){model=dir/precisionConfig->modelFile;inputSize=precisionConfig->inputSize;personThreshold=precisionConfig->personThreshold;jointThreshold=precisionConfig->jointThreshold;maxPeople=precisionConfig->maxPeople;}}
-   }
+  // Optional module is discovered automatically beside the EXE. No marker file or setting is needed.
+  const fs::path modulePath=dir/L"YuhhhhPosePrecision.dll";
+  if(fs::exists(modulePath)){
+   precisionModule=LoadLibraryW(modulePath.c_str());
+   if(precisionModule){
+    auto get=(GetPoseModuleConfigFn)GetProcAddress(precisionModule,"YuhhhhGetPoseModuleConfig");
+    if(get){
+     const PoseModuleConfig* candidate=get();
+     if(candidate&&candidate->abi==1&&candidate->modelFile&&
+        candidate->inputSize>=320&&candidate->inputSize<=1280&&
+        candidate->maxPeople>=1&&candidate->maxPeople<=64&&
+        candidate->personThreshold>=0.f&&candidate->personThreshold<=1.f&&
+        candidate->jointThreshold>=0.f&&candidate->jointThreshold<=1.f){
+      fs::path modelName(candidate->modelFile);
+      if(modelName==modelName.filename()&&!modelName.empty()){
+       precisionConfig=candidate;model=dir/modelName;inputSize=candidate->inputSize;
+       personThreshold=candidate->personThreshold;jointThreshold=candidate->jointThreshold;
+       maxPeople=candidate->maxPeople;
+       setStatus(L"Optional precision module found — loading its model…");
+      }
+     }
+    }
+    if(!precisionConfig){FreeLibrary(precisionModule);precisionModule=nullptr;setStatus(L"Optional module invalid — using built-in default.");}
+   }else setStatus(L"Optional module couldn't load — using built-in default.");
   }
-  const wchar_t*url=(precisionConfig?L"https://huggingface.co/prithivMLmods/YOLO26-ONNX/resolve/main/yolo26s-pose/yolo26s-pose.onnx":L"https://huggingface.co/prithivMLmods/YOLO26-ONNX/resolve/main/yolo26n-pose/yolo26n-pose.onnx");
   if(!getModel(model,url)){setStatus(L"Pose model download failed — check internet.");return;}
   Ort::Env env(ORT_LOGGING_LEVEL_WARNING,"Yuhhhh");
   Ort::SessionOptions gpuOptions;gpuOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
