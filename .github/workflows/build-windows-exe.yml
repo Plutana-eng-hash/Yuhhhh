@@ -8,7 +8,7 @@ permissions:
   contents: read
 concurrency:
   group: native-windows-exe-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: windows-latest
@@ -27,11 +27,15 @@ jobs:
           path: |
             vcpkg/installed
             vcpkg/downloads
+            vcpkg/buildtrees
+            vcpkg/packages
           key: windows-opencv4-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'vcpkg/ports/opencv4/**', 'vcpkg/ports/opencv/**') }}
           restore-keys: |
             windows-opencv4-${{ runner.os }}-
       - name: Bootstrap vcpkg and install OpenCV
         shell: pwsh
+        env:
+          VCPKG_MAX_CONCURRENCY: 4
         run: |
           .\vcpkg\bootstrap-vcpkg.bat -disableMetrics
           .\vcpkg\vcpkg.exe install opencv4[dnn]:x64-windows
