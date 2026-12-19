@@ -270,7 +270,6 @@ static void worker(){
  }catch(const Ort::Exception&e){std::string msg=e.what();std::wstring ws(msg.begin(),msg.end());setStatus(L"ONNX Runtime error: "+ws);}
  catch(const cv::Exception&e){std::string msg=e.what();std::wstring ws(msg.begin(),msg.end());setStatus(L"Vision error: "+ws);}
  catch(...){setStatus(L"Unexpected native error");}
- if(precisionModule){FreeLibrary(precisionModule);precisionModule=nullptr;}
 }
 static void paint(HWND h,HDC dc){
  RECT rc{};GetClientRect(h,&rc);FillRect(dc,&rc,(HBRUSH)GetStockObject(BLACK_BRUSH));
