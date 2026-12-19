@@ -23,12 +23,13 @@
 
 namespace fs=std::filesystem;
 static constexpr int S=640, K=17;
+static constexpr const wchar_t* DEFAULT_MODEL_URL=L"https://huggingface.co/prithivMLmods/YOLO26-ONNX/resolve/main/yolo26n-pose/yolo26n-pose.onnx";
 static const int EDGES[][2]={{5,6},{5,7},{7,9},{6,8},{8,10},{5,11},{6,12},{11,12},{11,13},{13,15},{12,14},{14,16},{0,1},{0,2},{1,3},{2,4}};
 struct Pose{cv::Rect box;cv::Point2f p[K];float c[K]{};float score=0.f;int track=0;};
-struct PoseModuleConfig{uint32_t abi;const wchar_t* modelFile;int inputSize;float personThreshold;float jointThreshold;int maxPeople;};
+struct PoseModuleConfig{uint32_t abi;const wchar_t* modelFile;int inputSize;float personThreshold;float jointThreshold;int maxPeople;float nmsIou;float trackingIou;float jointSmoothing;float boxSmoothing;};
 using GetPoseModuleConfigFn=const PoseModuleConfig*(*)();
 static HMODULE precisionModule=nullptr;static const PoseModuleConfig* precisionConfig=nullptr;
-static int inputSize=S,maxPeople=12;static float personThreshold=.32f,jointThreshold=.25f;
+static int inputSize=S,maxPeople=12;static float personThreshold=.32f,jointThreshold=.25f,nmsIou=.45f,trackingIou=.12f,jointSmoothing=.38f,boxSmoothing=.48f;
 static std::mutex captureLock;static cv::Mat latestCapture;static uint64_t captureSequence=0;
 static std::atomic<bool> live{true}; static std::mutex frameLock,statusLock;
 static cv::Mat displayFrame,underlayFrame; static std::vector<Pose> displayPoses; static std::wstring status=L"Starting…"; static std::atomic<int> latency{0},inferFps{0}; static HWND wnd=nullptr;
@@ -125,7 +126,7 @@ static std::vector<Pose> runPose(Ort::Session& session,const cv::Mat& im){
   candidates.push_back(p);
  }
  std::sort(candidates.begin(),candidates.end(),[](const Pose&a,const Pose&b){return a.score>b.score;});
- for(const auto&p:candidates){bool overlap=false;for(const auto&q:kept)if(iou(p.box,q.box)>.45f){overlap=true;break;}if(!overlap)kept.push_back(p);if(kept.size()>=(size_t)maxPeople)break;}
+ for(const auto&p:candidates){bool overlap=false;for(const auto&q:kept)if(iou(p.box,q.box)>nmsIou){overlap=true;break;}if(!overlap)kept.push_back(p);if(kept.size()>=(size_t)maxPeople)break;}
  return kept;
 }
 static void drawPreview(cv::Mat&im,const std::vector<Pose>&poses,float sx,float sy){
@@ -158,10 +159,10 @@ static void captureWorker(){
 }
 static std::vector<Pose> smoothPoses(const std::vector<Pose>&in){
  static std::vector<Pose> previous;static int nextTrack=1;std::vector<Pose> out=in;std::vector<bool> used(previous.size(),false);
- for(auto&cur:out){int best=-1;float bestIou=.12f;
+ for(auto&cur:out){int best=-1;float bestIou=trackingIou;
   for(size_t j=0;j<previous.size();++j){if(used[j])continue;float v=iou(cur.box,previous[j].box);if(v>bestIou){bestIou=v;best=(int)j;}}
   if(best>=0){used[(size_t)best]=true;const Pose&old=previous[(size_t)best];cur.track=old.track;
-   constexpr float boxAlpha=.48f,pointAlpha=.38f;
+   const float boxAlpha=boxSmoothing,pointAlpha=jointSmoothing;
    cur.box.x=cvRound(old.box.x*(1.f-boxAlpha)+cur.box.x*boxAlpha);cur.box.y=cvRound(old.box.y*(1.f-boxAlpha)+cur.box.y*boxAlpha);
    cur.box.width=cvRound(old.box.width*(1.f-boxAlpha)+cur.box.width*boxAlpha);cur.box.height=cvRound(old.box.height*(1.f-boxAlpha)+cur.box.height*boxAlpha);
    for(int k=0;k<K;k++)if(cur.c[k]>jointThreshold&&old.c[k]>jointThreshold){cur.p[k].x=old.p[k].x*(1.f-pointAlpha)+cur.p[k].x*pointAlpha;cur.p[k].y=old.p[k].y*(1.f-pointAlpha)+cur.p[k].y*pointAlpha;}
@@ -180,16 +181,16 @@ static void worker(){
     auto get=(GetPoseModuleConfigFn)GetProcAddress(precisionModule,"YuhhhhGetPoseModuleConfig");
     if(get){
      const PoseModuleConfig* candidate=get();
-     if(candidate&&candidate->abi==1&&candidate->modelFile&&
+     if(candidate&&candidate->abi==2&&candidate->modelFile&&
         candidate->inputSize>=320&&candidate->inputSize<=1280&&
         candidate->maxPeople>=1&&candidate->maxPeople<=64&&
         candidate->personThreshold>=0.f&&candidate->personThreshold<=1.f&&
-        candidate->jointThreshold>=0.f&&candidate->jointThreshold<=1.f){
+        candidate->jointThreshold>=0.f&&candidate->jointThreshold<=1.f&&candidate->nmsIou>=0.10f&&candidate->nmsIou<=0.90f&&candidate->trackingIou>=0.01f&&candidate->trackingIou<=0.90f&&candidate->jointSmoothing>=0.05f&&candidate->jointSmoothing<=1.f&&candidate->boxSmoothing>=0.05f&&candidate->boxSmoothing<=1.f){
       fs::path modelName(candidate->modelFile);
       if(modelName==modelName.filename()&&!modelName.empty()){
        precisionConfig=candidate;model=dir/modelName;inputSize=candidate->inputSize;
        personThreshold=candidate->personThreshold;jointThreshold=candidate->jointThreshold;
-       maxPeople=candidate->maxPeople;
+       maxPeople=candidate->maxPeople;nmsIou=candidate->nmsIou;trackingIou=candidate->trackingIou;jointSmoothing=candidate->jointSmoothing;boxSmoothing=candidate->boxSmoothing;
        setStatus(L"Optional precision module found — loading its model…");
       }
      }
@@ -197,7 +198,7 @@ static void worker(){
     if(!precisionConfig){FreeLibrary(precisionModule);precisionModule=nullptr;setStatus(L"Optional module invalid — using built-in default.");}
    }else setStatus(L"Optional module couldn't load — using built-in default.");
   }
-  if(!getModel(model,url)){setStatus(L"Pose model download failed — check internet.");return;}
+  if(!getModel(model,DEFAULT_MODEL_URL)){setStatus(L"Pose model download failed — check internet.");return;}
   Ort::Env env(ORT_LOGGING_LEVEL_WARNING,"Yuhhhh");
   Ort::SessionOptions gpuOptions;gpuOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
   gpuOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);gpuOptions.SetIntraOpNumThreads(1);gpuOptions.SetInterOpNumThreads(1);
