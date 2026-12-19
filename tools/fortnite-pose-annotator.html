@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Yuhhhh Fortnite Pose Annotator</title>
+<style>
+:root{color-scheme:dark;font:14px system-ui;background:#101216;color:#eef1f6}*{box-sizing:border-box}body{margin:0;display:grid;grid-template-rows:auto 1fr;min-height:100vh}
+header{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 14px;background:#191d24;border-bottom:1px solid #343b46}
+button,input,select{background:#252c36;color:#eef1f6;border:1px solid #465160;border-radius:6px;padding:7px 10px}button{cursor:pointer}button.active{background:#375d82;border-color:#6ca8e0}
+main{display:grid;grid-template-columns:minmax(0,1fr) 270px;min-height:0}.stage{padding:12px;display:flex;flex-direction:column;gap:8px;min-width:0}.canvas-wrap{flex:1;min-height:300px;background:#080a0d;border:1px solid #303743;border-radius:8px;display:flex;align-items:center;justify-content:center;overflow:hidden}canvas{max-width:100%;max-height:100%;object-fit:contain}.side{border-left:1px solid #343b46;padding:12px;overflow:auto}.grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}.grid button{font-size:12px;text-align:left}.muted{color:#aab3c0;font-size:12px;line-height:1.45}.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.row button{flex:1}.status{margin-left:auto;color:#aab3c0}.side h3{margin:14px 0 8px}.key{display:inline-block;width:9px;height:9px;border-radius:50%;background:#ffe15b;margin-right:5px}
+@media(max-width:760px){main{grid-template-columns:1fr;grid-template-rows:minmax(320px,1fr) auto}.side{border-left:0;border-top:1px solid #343b46;max-height:38vh}.canvas-wrap{min-height:300px}}
+</style></head>
+<body>
+<header>
+<strong>Yuhhhh · Fortnite Pose Annotator</strong>
+<label>Images <input id="files" type="file" accept="image/*" multiple webkitdirectory></label>
+<label>Load annotations <input id="load" type="file" accept=".json,application/json"></label>
+<button id="prev">← Previous</button><button id="next">Next →</button>
+<button id="export">Export JSON</button><span class="status" id="status">Choose the extracted dataset images folder.</span>
+</header>
+<main>
+<section class="stage">
+<div class="row"><span id="counter">0 / 0</span><span class="muted">Click a joint name, then click the image. Drag existing dots to correct them. Use 0 / 1 / 2 for visibility.</span></div>
+<div class="canvas-wrap"><canvas id="canvas" width="1280" height="720"></canvas></div>
+<div class="row"><button id="addPerson">＋ Add person</button><button id="removePerson">Remove person</button><button id="prevPerson">Previous person</button><button id="nextPerson">Next person</button><span id="personLabel">Person 1</span></div>
+</section>
+<aside class="side">
+<strong>17 COCO joints</strong><p class="muted">Select a joint, then place it on the person. Drawn bones update as points are placed. Mark a joint absent/occluded with visibility 0 or 1.</p>
+<div class="grid" id="jointButtons"></div>
+<h3>Selected joint</h3>
+<div class="row"><button data-vis="2" class="active">Visible (2)</button><button data-vis="1">Occluded (1)</button><button data-vis="0">Not labeled (0)</button></div>
+<h3>Annotation status</h3><p class="muted" id="progress">No images loaded.</p>
+<p class="muted">This dataset's original labels are bounding boxes only. These 17 joint points are new manual pose labels; the editor does not guess skeletons from box labels.</p>
+</aside>
+</main>
+<script>
+(()=> {
+const names=['Nose','Left eye','Right eye','Left ear','Right ear','Left shoulder','Right shoulder','Left elbow','Right elbow','Left wrist','Right wrist','Left hip','Right hip','Left knee','Right knee','Left ankle','Right ankle'];
+const edges=[[5,6],[5,7],[7,9],[6,8],[8,10],[5,11],[6,12],[11,12],[11,13],[13,15],[12,14],[14,16],[0,1],[0,2],[1,3],[2,4]];
+const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d');
+let files=[],index=0,images=new Map(),people=[],personIndex=0,selected=0,visibility=2,img=null,drag=null,scale=1,ox=0,oy=0;
+const blank=()=>Array.from({length:17},()=>({x:0,y:0,v:0}));
+function ensure(){if(!people.length)people=[blank()];}
+function saveCurrent(){if(files[index])images.set(files[index].name+'|'+files[index].size,people.map(p=>p.map(q=>({...q}))));}
+function loadCurrent(){people=images.get(files[index].name+'|'+files[index].size)||[blank()];people=people.map(p=>p.map(q=>({...q})));personIndex=0;ensure();loadImage();}
+function loadImage(){if(!files[index]){draw();return}img=new Image();img.onload=draw;img.src=URL.createObjectURL(files[index]);$('counter').textContent=(index+1)+' / '+files.length;$('personLabel').textContent='Person '+(personIndex+1)+' / '+people.length;$('status').textContent=files[index].name;updateProgress();}
+function updateProgress(){let done=0;for(const a of images.values())if(a.some(p=>p.some(q=>q.v>0)))done++;$('progress').textContent=done+' images annotated · '+people.length+' person(s) on current image.';}
+function fit(){if(!img)return;let w=canvas.clientWidth||canvas.width,h=canvas.clientHeight||canvas.height;let s=Math.min(w/img.naturalWidth,h/img.naturalHeight);scale=s;ox=(w-img.naturalWidth*s)/2;oy=(h-img.naturalHeight*s)/2;canvas.width=w;canvas.height=h;}
+function draw(){let w=canvas.clientWidth||1280,h=canvas.clientHeight||720;if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}ctx.clearRect(0,0,w,h);ctx.fillStyle='#080a0d';ctx.fillRect(0,0,w,h);if(!img){ctx.fillStyle='#aab3c0';ctx.fillText('Choose an image folder to begin',20,30);return}
+let s=Math.min(w/img.naturalWidth,h/img.naturalHeight),dw=img.naturalWidth*s,dh=img.naturalHeight*s,x=(w-dw)/2,y=(h-dh)/2;scale=s;ox=x;oy=y;ctx.drawImage(img,x,y,dw,dh);
+people.forEach((p,pi)=>{ctx.lineWidth=Math.max(2,s*2.2);ctx.strokeStyle=pi===personIndex?'#4cff8c':'#58a6ff';for(const [a,b] of edges){if(p[a].v&&p[b].v){ctx.beginPath();ctx.moveTo(x+p[a].x*s,y+p[a].y*s);ctx.lineTo(x+p[b].x*s,y+p[b].y*s);ctx.stroke()}}
+p.forEach((q,k)=>{if(!q.v)return;let px=x+q.x*s,py=y+q.y*s;ctx.beginPath();ctx.arc(px,py,pi===personIndex&&k===selected?7:5,0,Math.PI*2);ctx.fillStyle=pi===personIndex&&k===selected?'#fff06a':(q.v===1?'#ff9b55':'#f2dc4d');ctx.fill();ctx.strokeStyle='#16191f';ctx.lineWidth=2;ctx.stroke()})});
+}
+function point(ev){let r=canvas.getBoundingClientRect();return{x:(ev.clientX-r.left-ox)/scale,y:(ev.clientY-r.top-oy)/scale}}
+function hit(ev){let p=point(ev),arr=people[personIndex];for(let k=0;k<17;k++){if(arr[k].v&&Math.hypot(arr[k].x-p.x,arr[k].y-p.y)<18/scale)return k}return -1}
+canvas.addEventListener('pointerdown',e=>{if(!img)return;let k=hit(e);if(k>=0){selected=k;drag=k;canvas.setPointerCapture(e.pointerId)}else{let p=point(e);if(p.x>=0&&p.y>=0&&p.x<img.naturalWidth&&p.y<img.naturalHeight){people[personIndex][selected]={x:p.x,y:p.y,v:visibility};saveCurrent();draw()}}});
+canvas.addEventListener('pointermove',e=>{if(drag===null)return;let p=point(e);people[personIndex][drag]={x:Math.max(0,Math.min(img.naturalWidth,p.x)),y:Math.max(0,Math.min(img.naturalHeight,p.y)),v:visibility};saveCurrent();draw()});
+canvas.addEventListener('pointerup',()=>{drag=null;saveCurrent()});
+$('jointButtons').innerHTML=names.map((n,i)=>'<button data-joint="'+i+'">'+(i+1)+'. '+n+'</button>').join('');
+$('jointButtons').addEventListener('click',e=>{let b=e.target.closest('[data-joint]');if(!b)return;selected=+b.dataset.joint;document.querySelectorAll('[data-joint]').forEach(x=>x.classList.toggle('active',x===b));draw()});
+document.querySelectorAll('[data-vis]').forEach(b=>b.addEventListener('click',()=>{visibility=+b.dataset.vis;document.querySelectorAll('[data-vis]').forEach(x=>x.classList.toggle('active',x===b))}));
+$('files').addEventListener('change',e=>{files=Array.from(e.target.files).filter(f=>f.type.startsWith('image/')).sort((a,b)=>a.webkitRelativePath.localeCompare(b.webkitRelativePath));index=0;images.clear();if(files.length)loadCurrent();else draw()});
+$('prev').onclick=()=>{if(index>0){saveCurrent();index--;loadCurrent()}};
+$('next').onclick=()=>{if(index<files.length-1){saveCurrent();index++;loadCurrent()}};
+$('addPerson').onclick=()=>{people.push(blank());personIndex=people.length-1;saveCurrent();loadImage()};
+$('removePerson').onclick=()=>{if(people.length>1){people.splice(personIndex,1);personIndex=Math.max(0,personIndex-1);saveCurrent();loadImage()}};
+$('prevPerson').onclick=()=>{personIndex=Math.max(0,personIndex-1);draw();$('personLabel').textContent='Person '+(personIndex+1)+' / '+people.length};
+$('nextPerson').onclick=()=>{personIndex=Math.min(people.length-1,personIndex+1);draw();$('personLabel').textContent='Person '+(personIndex+1)+' / '+people.length};
+$('export').onclick=()=>{saveCurrent();const imgs=files.map((f,i)=>({id:i+1,file_name:f.webkitRelativePath||f.name,width:0,height:0}));const anns=[];files.forEach((f,i)=>{let ps=images.get(f.name+'|'+f.size)||[];ps.forEach((p,j)=>anns.push({image_id:i+1,person_index:j,keypoints:p.flatMap(q=>[q.x,q.y,q.v]),num_keypoints:p.filter(q=>q.v>0).length}))});let out={format:'yuhhhh-coco17-pose-v1',keypoints:names.map(n=>n.toLowerCase().replaceAll(' ','_')),skeleton:edges.map(e=>e.map(k=>k+1)),images:imgs,annotations:anns};let blob=new Blob([JSON.stringify(out,null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='fortnite-pose-annotations.json';a.click();URL.revokeObjectURL(a.href)};
+$('load').addEventListener('change',async e=>{try{let j=JSON.parse(await e.target.files[0].text());if(j.format!=='yuhhhh-coco17-pose-v1')throw Error('Unsupported annotation format');images.clear();for(let im of j.images){let key=files.find(f=>(f.webkitRelativePath||f.name)===im.file_name);if(!key)continue;let rows=j.annotations.filter(a=>a.image_id===im.id);images.set(key.name+'|'+key.size,rows.map(a=>Array.from({length:17},(_,k)=>({x:a.keypoints[k*3],y:a.keypoints[k*3+1],v:a.keypoints[k*3+2]}))))}if(files.length)loadCurrent();}catch(err){alert('Could not load annotations: '+err.message)}});
+window.addEventListener('resize',draw);document.addEventListener('keydown',e=>{if(e.key==='ArrowRight')$('next').click();if(e.key==='ArrowLeft')$('prev').click();if(e.key>='1'&&e.key<='9'){selected=+e.key-1;draw()}});
+draw();
+})();
+</script></body></html>
