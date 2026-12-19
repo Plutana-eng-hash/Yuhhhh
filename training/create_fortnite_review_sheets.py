@@ -42,7 +42,12 @@ def main():
                     y=(slot//3)*(tile_h+28)
                     sheet.paste(im,(x,y+28))
                     draw.text((x+6,y+6),f"{split}: {path.name[:54]}",fill=(245,245,245))
-                    label=path.with_suffix(".txt")
+                    parts=list(path.parts)
+                    if "images" in parts:
+                        parts[parts.index("images")]="labels"
+                        label=Path(*parts).with_suffix(".txt")
+                    else:
+                        label=path.with_suffix(".txt")
                     if label.is_file():
                         for line in label.read_text(errors="ignore").splitlines():
                             v=line.split()
