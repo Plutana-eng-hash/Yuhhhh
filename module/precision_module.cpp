@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <cstdint>
 
+// ABI v2 precision profile. Inference remains in the EXE; this DLL supplies validated model and tracking settings.
 struct PoseModuleConfig {
     uint32_t abi;
     const wchar_t* modelFile;
@@ -8,20 +9,17 @@ struct PoseModuleConfig {
     float personThreshold;
     float jointThreshold;
     int maxPeople;
+    float nmsIou;
+    float trackingIou;
+    float jointSmoothing;
+    float boxSmoothing;
 };
 
 static const PoseModuleConfig kConfig{
-    1u,
-    L"yolo26s-pose.onnx",
-    640,
-    0.28f,
-    0.22f,
-    12
+    2u, L"yolo26s-pose.onnx", 640,
+    0.27f, 0.20f, 16,
+    0.50f, 0.10f, 0.34f, 0.44f
 };
 
-// Optional precision profile consumed by Yuhhhh.exe through LoadLibrary/GetProcAddress.
-// The DLL is deliberately not loaded unless enable_precision_module.txt exists.
 extern "C" __declspec(dllexport)
-const PoseModuleConfig* __cdecl YuhhhhGetPoseModuleConfig() {
-    return &kConfig;
-}
+const PoseModuleConfig* __cdecl YuhhhhGetPoseModuleConfig() { return &kConfig; }
