@@ -31,11 +31,11 @@ jobs:
             vcpkg/downloads
             vcpkg/buildtrees
             vcpkg/packages
-          key: windows-opencv-dnn-minimal-${{ runner.os }}-manifest-v2
+          key: windows-opencv-core-imgproc-${{ runner.os }}-manifest-v2
           restore-keys: |
-            windows-opencv-dnn-minimal-${{ runner.os }}-
+            windows-opencv-core-imgproc-${{ runner.os }}-
 
-      - name: Bootstrap vcpkg and install only OpenCV DNN dependencies
+      - name: Bootstrap vcpkg and install OpenCV image-processing dependencies
         shell: pwsh
         env:
           VCPKG_MAX_CONCURRENCY: 8
@@ -52,7 +52,7 @@ jobs:
             vcpkg/downloads
             vcpkg/buildtrees
             vcpkg/packages
-          key: windows-opencv-dnn-minimal-${{ runner.os }}-manifest-v2
+          key: windows-opencv-core-imgproc-${{ runner.os }}-manifest-v2
 
       - name: Download ONNX Runtime DirectML
         shell: pwsh
