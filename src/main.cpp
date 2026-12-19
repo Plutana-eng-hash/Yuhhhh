@@ -20,7 +20,7 @@ static constexpr int S=640, K=17;
 static const int EDGES[][2]={{5,6},{5,7},{7,9},{6,8},{8,10},{5,11},{6,12},{11,12},{11,13},{13,15},{12,14},{14,16},{0,1},{0,2},{1,3},{2,4}};
 struct Pose{cv::Rect box;cv::Point2f p[K];float c[K]{};float score=0.f;};
 static std::atomic<bool> live{true}; static std::mutex frameLock,statusLock;
-static cv::Mat displayFrame; static std::wstring status=L"Starting…"; static std::atomic<int> latency{0}; static HWND wnd=nullptr;
+static cv::Mat displayFrame,underlayFrame; static std::vector<Pose> displayPoses; static std::wstring status=L"Starting…"; static std::atomic<int> latency{0}; static HWND wnd=nullptr;
 
 static void setStatus(const std::wstring&s){{std::lock_guard<std::mutex>g(statusLock);status=s;}if(wnd)PostMessageW(wnd,WM_APP+1,0,0);}
 static std::wstring getStatus(){std::lock_guard<std::mutex>g(statusLock);return status;}
@@ -37,12 +37,30 @@ static bool getModel(const fs::path&p){
  CloseHandle(f);InternetCloseHandle(u);InternetCloseHandle(h);
  if(ok&&fs::exists(tmp)&&fs::file_size(tmp)>1000000){std::error_code e;fs::rename(tmp,p,e);if(e){fs::remove(p,e);fs::rename(tmp,p,e);}return !e;}fs::remove(tmp);return false;
 }
-static cv::Mat capture(){
- int w=GetSystemMetrics(SM_CXSCREEN),h=GetSystemMetrics(SM_CYSCREEN);HDC s=GetDC(nullptr),m=CreateCompatibleDC(s);HBITMAP bm=CreateCompatibleBitmap(s,w,h);HGDIOBJ old=SelectObject(m,bm);BitBlt(m,0,0,w,h,s,0,0,SRCCOPY|CAPTUREBLT);SelectObject(m,old);
+static cv::Mat captureRaw(){
+ int w=GetSystemMetrics(SM_CXSCREEN),h=GetSystemMetrics(SM_CYSCREEN);
+ HDC screen=GetDC(nullptr),mem=CreateCompatibleDC(screen);
+ HBITMAP bitmap=CreateCompatibleBitmap(screen,w,h);HGDIOBJ previous=SelectObject(mem,bitmap);
+ BitBlt(mem,0,0,w,h,screen,0,0,SRCCOPY|CAPTUREBLT);SelectObject(mem,previous);
  BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=w;bi.bmiHeader.biHeight=-h;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=24;bi.bmiHeader.biCompression=BI_RGB;
- int stride=(w*3+3)&~3;std::vector<unsigned char> buf((size_t)stride*h);GetDIBits(m,bm,0,h,buf.data(),&bi,DIB_RGB_COLORS);cv::Mat out(h,w,CV_8UC3);for(int y=0;y<h;y++)memcpy(out.ptr(y),buf.data()+(size_t)y*stride,(size_t)w*3);
- if(wnd){RECT r{};if(GetWindowRect(wnd,&r)){int x1=std::clamp<int>((int)r.left,0,w),y1=std::clamp<int>((int)r.top,0,h),x2=std::clamp<int>((int)r.right,0,w),y2=std::clamp<int>((int)r.bottom,0,h);if(x2>x1&&y2>y1)cv::rectangle(out,cv::Rect(x1,y1,x2-x1,y2-y1),cv::Scalar(8,13,20),cv::FILLED);}}
- DeleteObject(bm);DeleteDC(m);ReleaseDC(nullptr,s);return out;
+ int stride=(w*3+3)&~3;std::vector<unsigned char> buf((size_t)stride*h);
+ GetDIBits(mem,bitmap,0,h,buf.data(),&bi,DIB_RGB_COLORS);
+ cv::Mat out(h,w,CV_8UC3);for(int y=0;y<h;y++)memcpy(out.ptr(y),buf.data()+(size_t)y*stride,(size_t)w*3);
+ DeleteObject(bitmap);DeleteDC(mem);ReleaseDC(nullptr,screen);return out;
+}
+static cv::Mat capture(){
+ cv::Mat out=captureRaw();
+ // Replace the app window area with the clean desktop captured before the app was shown.
+ // This prevents self-detection without painting a black rectangle over the preview.
+ if(!out.empty()&&!underlayFrame.empty()&&wnd){
+  RECT r{};if(GetWindowRect(wnd,&r)){
+   int x1=std::clamp((int)r.left,0,out.cols),y1=std::clamp((int)r.top,0,out.rows);
+   int x2=std::clamp((int)r.right,0,out.cols),y2=std::clamp((int)r.bottom,0,out.rows);
+   if(x2>x1&&y2>y1&&underlayFrame.size()==out.size())
+    underlayFrame(cv::Rect(x1,y1,x2-x1,y2-y1)).copyTo(out(cv::Rect(x1,y1,x2-x1,y2-y1)));
+  }
+ }
+ return out;
 }
 static float val(const cv::Mat&o,int r,int c,int rows,int cols){if(o.size[1]==rows&&o.size[2]==cols)return o.ptr<float>(0,r)[c];return o.ptr<float>(0,c)[r];}
 static float iou(const cv::Rect&a,const cv::Rect&b){
@@ -83,41 +101,54 @@ static std::vector<Pose> runPose(cv::dnn::Net&net,const cv::Mat&im){
  for(const auto&p:candidates){bool overlap=false;for(const auto&q:kept)if(iou(p.box,q.box)>.45f){overlap=true;break;}if(!overlap)kept.push_back(p);if(kept.size()>=12)break;}
  return kept;
 }
-static void draw(cv::Mat&im,const std::vector<Pose>&ps){
- for(const auto&p:ps){
-  cv::rectangle(im,p.box,cv::Scalar(45,220,65),2,cv::LINE_AA);
+static void drawPreview(cv::Mat&im,const std::vector<Pose>&poses,float sx,float sy){
+ auto point=[&](const cv::Point2f&p){return cv::Point(cvRound(p.x*sx),cvRound(p.y*sy));};
+ for(const auto&p:poses){
+  cv::Rect r(cvRound(p.box.x*sx),cvRound(p.box.y*sy),std::max(1,cvRound(p.box.width*sx)),std::max(1,cvRound(p.box.height*sy)));
+  cv::rectangle(im,r,cv::Scalar(45,235,70),1,cv::LINE_AA);
   for(const auto&e:EDGES){int a=e[0],b=e[1];if(p.c[a]>.25f&&p.c[b]>.25f){
-   cv::Point x(cvRound(p.p[a].x),cvRound(p.p[a].y)),y(cvRound(p.p[b].x),cvRound(p.p[b].y));
-   cv::line(im,x,y,cv::Scalar(15,30,10),6,cv::LINE_AA);cv::line(im,x,y,cv::Scalar(40,235,70),3,cv::LINE_AA);
+   cv::line(im,point(p.p[a]),point(p.p[b]),cv::Scalar(40,235,70),2,cv::LINE_AA);
   }}
-  if(p.c[0]>.25f){cv::Point head(cvRound(p.p[0].x),cvRound(p.p[0].y));int rad=std::clamp(p.box.width/20,8,24);cv::circle(im,head,rad,cv::Scalar(40,235,70),2,cv::LINE_AA);}
-  for(int k=0;k<K;k++)if(p.c[k]>.25f){cv::Point q(cvRound(p.p[k].x),cvRound(p.p[k].y));cv::circle(im,q,7,cv::Scalar(15,30,10),-1,cv::LINE_AA);cv::circle(im,q,4,cv::Scalar(0,245,255),-1,cv::LINE_AA);}
+  if(p.c[0]>.25f)cv::circle(im,point(p.p[0]),std::clamp(cvRound(p.box.width*sx/20.f),3,8),cv::Scalar(40,235,70),1,cv::LINE_AA);
+  for(int k=0;k<K;k++)if(p.c[k]>.25f){cv::Point q=point(p.p[k]);cv::circle(im,q,3,cv::Scalar(0,245,255),-1,cv::LINE_AA);cv::circle(im,q,4,cv::Scalar(20,30,10),1,cv::LINE_AA);}
  }
- if(!ps.empty()){cv::putText(im,"People: "+std::to_string(ps.size()),{18,34},cv::FONT_HERSHEY_SIMPLEX,.8,cv::Scalar(0,0,0),4,cv::LINE_AA);cv::putText(im,"People: "+std::to_string(ps.size()),{18,34},cv::FONT_HERSHEY_SIMPLEX,.8,cv::Scalar(70,240,100),2,cv::LINE_AA);}
+ cv::putText(im,"PEOPLE: "+std::to_string(poses.size()),{7,17},cv::FONT_HERSHEY_SIMPLEX,.42,cv::Scalar(0,0,0),2,cv::LINE_AA);
+ cv::putText(im,"PEOPLE: "+std::to_string(poses.size()),{7,17},cv::FONT_HERSHEY_SIMPLEX,.42,cv::Scalar(65,245,100),1,cv::LINE_AA);
 }
 static void worker(){
  try{auto model=exeDir()/L"yolo26n-pose.onnx";if(!getModel(model)){setStatus(L"Model download failed — check internet.");return;}
  cv::setNumThreads(std::clamp((int)std::thread::hardware_concurrency(),1,6));auto net=cv::dnn::readNetFromONNX(model.string());net.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);net.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);setStatus(L"Live • CPU inference • Human pose ready");
- while(live){auto t=std::chrono::steady_clock::now();cv::Mat f=capture();if(f.empty()){std::this_thread::sleep_for(std::chrono::milliseconds(100));continue;}auto poses=runPose(net,f);draw(f,poses);latency=(int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-t).count();{std::lock_guard<std::mutex>g(frameLock);displayFrame=std::move(f);}if(latency<40)std::this_thread::sleep_for(std::chrono::milliseconds(40-latency));if(wnd)InvalidateRect(wnd,nullptr,FALSE);}
+ while(live){auto t=std::chrono::steady_clock::now();cv::Mat f=capture();if(f.empty()){std::this_thread::sleep_for(std::chrono::milliseconds(100));continue;}auto poses=runPose(net,f);latency=(int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-t).count();{std::lock_guard<std::mutex>g(frameLock);displayFrame=std::move(f);displayPoses=std::move(poses);}if(latency<40)std::this_thread::sleep_for(std::chrono::milliseconds(40-latency));if(wnd)InvalidateRect(wnd,nullptr,FALSE);}
  }catch(const cv::Exception&e){std::wstring s(e.what(),e.what()+strlen(e.what()));setStatus(L"Vision error: "+s);}catch(...){setStatus(L"Unexpected native error");}}
 static void paint(HWND h,HDC dc){
- RECT rc{};GetClientRect(h,&rc);
- HBRUSH bg=CreateSolidBrush(RGB(8,13,20));FillRect(dc,&rc,bg);DeleteObject(bg);
- cv::Mat frame;{std::lock_guard<std::mutex>g(frameLock);if(!displayFrame.empty())frame=displayFrame.clone();}
- RECT box{12,12,rc.right-12,rc.bottom-12};
- if(box.right<=box.left||box.bottom<=box.top)return;
- if(frame.empty()){
-  SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(190,205,220));
-  const wchar_t* msg=L"Waiting for screen…";TextOutW(dc,24,24,msg,(int)wcslen(msg));return;
- }
- double scale=std::min((box.right-box.left-4)/(double)frame.cols,(box.bottom-box.top-4)/(double)frame.rows);
+ RECT rc{};GetClientRect(h,&rc);FillRect(dc,&rc,(HBRUSH)GetStockObject(BLACK));
+ cv::Mat frame;std::vector<Pose> poses;
+ {std::lock_guard<std::mutex>g(frameLock);if(!displayFrame.empty())frame=displayFrame.clone();poses=displayPoses;}
+ RECT box{5,5,rc.right-5,rc.bottom-5};int bw=box.right-box.left,bh=box.bottom-box.top;
+ if(frame.empty()){SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(220,230,240));const wchar_t*msg=L"Starting screen capture…";TextOutW(dc,12,12,msg,(int)wcslen(msg));return;}
+ double scale=std::min(bw/(double)frame.cols,bh/(double)frame.rows);
  int dw=std::max(1,(int)std::lround(frame.cols*scale)),dh=std::max(1,(int)std::lround(frame.rows*scale));
- int dx=box.left+(box.right-box.left-dw)/2,dy=box.top+(box.bottom-box.top-dh)/2;
- int stride=(frame.cols*3+3)&~3;std::vector<unsigned char> dib((size_t)stride*frame.rows,0);
- for(int y=0;y<frame.rows;y++)memcpy(dib.data()+(size_t)y*stride,frame.ptr(y),(size_t)frame.cols*3);
- BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=frame.cols;bi.bmiHeader.biHeight=-frame.rows;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=24;bi.bmiHeader.biCompression=BI_RGB;
- StretchDIBits(dc,dx,dy,dw,dh,0,0,frame.cols,frame.rows,dib.data(),&bi,DIB_RGB_COLORS,SRCCOPY);
- HPEN pen=CreatePen(PS_SOLID,2,RGB(70,190,220));HGDIOBJ op=SelectObject(dc,pen);HGDIOBJ ob=SelectObject(dc,GetStockObject(HOLLOW_BRUSH));Rectangle(dc,dx-1,dy-1,dx+dw+1,dy+dh+1);SelectObject(dc,ob);SelectObject(dc,op);DeleteObject(pen);
+ int dx=box.left+(bw-dw)/2,dy=box.top+(bh-dh)/2;
+ cv::Mat view;cv::resize(frame,view,cv::Size(dw,dh),0,0,scale<1.0?cv::INTER_AREA:cv::INTER_CUBIC);
+ drawPreview(view,poses,(float)dw/frame.cols,(float)dh/frame.rows);
+ int stride=(dw*3+3)&~3;std::vector<unsigned char>dib((size_t)stride*dh,0);
+ for(int y=0;y<dh;y++)memcpy(dib.data()+(size_t)y*stride,view.ptr(y),(size_t)dw*3);
+ BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=dw;bi.bmiHeader.biHeight=-dh;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=24;bi.bmiHeader.biCompression=BI_RGB;
+ SetStretchBltMode(dc,HALFTONE);SetBrushOrgEx(dc,0,0,nullptr);
+ StretchDIBits(dc,dx,dy,dw,dh,0,0,dw,dh,dib.data(),&bi,DIB_RGB_COLORS,SRCCOPY);
+ HPEN pen=CreatePen(PS_SOLID,1,RGB(70,190,220));HGDIOBJ oldPen=SelectObject(dc,pen);HGDIOBJ oldBrush=SelectObject(dc,GetStockObject(HOLLOW_BRUSH));
+ Rectangle(dc,dx-1,dy-1,dx+dw+1,dy+dh+1);SelectObject(dc,oldBrush);SelectObject(dc,oldPen);DeleteObject(pen);
 }
 static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){if(m==WM_PAINT){PAINTSTRUCT p;HDC d=BeginPaint(h,&p);paint(h,d);EndPaint(h,&p);return 0;}if(m==WM_ERASEBKGND)return 1;if(m==WM_APP+1){InvalidateRect(h,nullptr,FALSE);return 0;}if(m==WM_DESTROY){live=false;PostQuitMessage(0);return 0;}return DefWindowProcW(h,m,w,l);}
-int WINAPI wWinMain(HINSTANCE i,HINSTANCE,PWSTR,int show){SetProcessDPIAware();WNDCLASSEXW c{sizeof(c)};c.lpfnWndProc=proc;c.hInstance=i;c.hCursor=LoadCursor(nullptr,IDC_ARROW);c.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);c.lpszClassName=L"YuhhhhNative";RegisterClassExW(&c);wnd=CreateWindowExW(0,c.lpszClassName,L"Yuhhhh — Native Human Pose",WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,1200,780,nullptr,nullptr,i,nullptr);if(!wnd)return 1;ShowWindow(wnd,show);UpdateWindow(wnd);std::thread t(worker);MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}live=false;if(t.joinable())t.join();return 0;}
+int WINAPI wWinMain(HINSTANCE i,HINSTANCE,PWSTR,int show){
+ SetProcessDPIAware();
+ // Save a clean desktop image before the preview window exists; the app window
+ // is replaced with this underlay in subsequent captures to avoid self-detection.
+ underlayFrame=captureRaw();
+ WNDCLASSEXW c{sizeof(c)};c.lpfnWndProc=proc;c.hInstance=i;c.hCursor=LoadCursor(nullptr,IDC_ARROW);c.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);c.lpszClassName=L"YuhhhhNative";RegisterClassExW(&c);
+ DWORD style=WS_OVERLAPPEDWINDOW;RECT wr{0,0,350,380};AdjustWindowRect(&wr,style,FALSE);
+ wnd=CreateWindowExW(0,c.lpszClassName,L"Yuhhhh — Human Pose ESP",style,CW_USEDEFAULT,CW_USEDEFAULT,wr.right-wr.left,wr.bottom-wr.top,nullptr,nullptr,i,nullptr);
+ if(!wnd)return 1;ShowWindow(wnd,show);UpdateWindow(wnd);
+ std::thread t(worker);MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
+ live=false;if(t.joinable())t.join();return 0;
+}
