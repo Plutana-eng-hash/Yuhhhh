@@ -8,7 +8,6 @@ import re
 import shutil
 from pathlib import Path
 
-from huggingface_hub import hf_hub_download
 from datasets import load_dataset
 from ultralytics import YOLO
 
@@ -65,10 +64,7 @@ def main() -> None:
     if min(args.epochs, args.classifier_epochs, args.batch) < 1 or args.imgsz < 320 or args.workers < 0:
         raise SystemExit("Invalid training parameters.")
 
-    hf_token = os.environ.get("HF_TOKEN")
     rf_key = os.environ.get("ROBOFLOW_API_KEY")
-    if not hf_token:
-        raise SystemExit("Missing HF_TOKEN. Accept the gated model conditions on Hugging Face and add HF_TOKEN as a repository Actions secret.")
     if not rf_key:
         raise SystemExit("Missing ROBOFLOW_API_KEY. Add a Roboflow API key as a repository Actions secret.")
     device = device_auto(args.device)
@@ -80,12 +76,8 @@ def main() -> None:
     out.mkdir(exist_ok=True)
 
     print(f"Selected training device: {device}")
-    print("Downloading gated YOLO11m Fortnite player/head checkpoint...")
-    weights = hf_hub_download(
-        repo_id="jparedesDS/fortnite-yolo11m",
-        filename="fortnite-yolo11m.pt",
-        token=hf_token,
-    )
+    # Public Ultralytics checkpoint: the 9,835-image training run needs only the Roboflow secret.
+    weights = "yolo11m.pt"
 
     print("Downloading Roboflow Fortnite dataset version 1 in YOLOv11 format...")
     from roboflow import Roboflow
@@ -166,7 +158,7 @@ def main() -> None:
     metrics = {
         "training_device": device,
         "detector": {
-            "base": "jparedesDS/fortnite-yolo11m",
+            "base": "Ultralytics yolo11m.pt pretrained checkpoint",
             "classes": ["head", "player"],
             "dataset": "horia-cobzaru-xwdeh/fortnite-dgx8o-7zljn version 1",
             "dataset_license": "CC BY 4.0",
@@ -182,7 +174,7 @@ def main() -> None:
             "task": "image-level rarity classification only; not player detection or pose estimation",
         },
         "large_skin_detector": {
-            "base": "jparedesDS/fortnite-yolo11m",
+            "base": "Ultralytics yolo11m.pt pretrained checkpoint",
             "dataset": "gh2stware-x-aimhub/fortnite-z7hzn version 1",
             "dataset_license": "CC BY 4.0",
             "source_images": 9835,
