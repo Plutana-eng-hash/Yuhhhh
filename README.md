@@ -23,3 +23,12 @@ CPU is the supported default. CUDA requires a custom OpenCV build with CUDA DNN 
 
 ## Runtime files and licensing
 The ZIP includes OpenCV runtime DLLs and the pretrained ONNX human-pose model; keep them beside Yuhhhh.exe. The model is distributed by a third-party Hugging Face repository and is based on Ultralytics YOLO26 pose weights. Review the model and Ultralytics licensing terms before redistribution or commercial use.
+
+
+## Smooth tracking and optional precision module
+
+The live pipeline uses separate screen-capture and inference workers. Inference always consumes the newest available frame rather than building a backlog, while the UI thread remains dedicated to painting. Pose boxes and joints are associated between frames and smoothed to reduce visual jitter. The overlay labels each tracked person with a small track number and confidence percentage.
+
+The default model remains the lightweight YOLO26n pose model. For an optional higher-capacity model, open **Actions → Build Optional Precision Pose Module** and download the `Yuhhhh-Optional-Precision-Module` artifact. Copy `YuhhhhPosePrecision.dll` and `yolo26s-pose.onnx` beside `Yuhhhh.exe`, then create an empty `enable_precision_module.txt` file in the same folder. Restart the app. Delete that marker file to switch back to the default fast model. The larger model may improve landmark quality in difficult scenes, but it uses more memory and CPU and can lower the frame rate.
+
+The optional module is built by its own GitHub Actions workflow and is not loaded by default. Both models use the 17 COCO keypoint layout. The model repository identifies its YOLO26 ONNX exports as AGPL-3.0; review that license and the upstream Ultralytics terms before redistribution or commercial use.
