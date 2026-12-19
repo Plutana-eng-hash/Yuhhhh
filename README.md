@@ -36,6 +36,8 @@ Open `tools/fortnite-pose-annotator.html` in a desktop browser. Choose the extra
 
 The annotation file is a new 17-keypoint dataset, separate from the Roboflow bounding-box labels. The editor lets you draw and correct the skeletons; it does not pretend that the original box annotations contain bone positions.
 
+To train from the corrected skeletons, add the exported JSON to the repository at `training/fortnite-pose-annotations.json` (the file is intentionally not committed because it is your generated annotation work). Then run **Actions → Train Fortnite 17-Joint Pose Model**. The workflow downloads the image dataset again, converts your manually labeled points into YOLO pose labels, fine-tunes YOLO26s-pose, validates it, and uploads `Yuhhhh-Fortnite-17-Joint-Pose-Model`. The ONNX artifact is named `yolo26s-pose.onnx`, which is the model filename the native viewer loads. Start with a representative set of carefully labeled images from both train and validation splits; more labels are not useful if their joint positions are inconsistent.
+
 ## Training notes
 
 The existing **Train Fortnite 9,835-Image Detector** workflow trains an object detector only. The existing **Train Fine-Tuned Human Pose Model** workflow fine-tunes the generic COCO pose model only. Neither one automatically turns the Fortnite bounding boxes into Fortnite skeleton labels.
