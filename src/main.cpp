@@ -203,8 +203,28 @@ static void drawPreview(cv::Mat&im,const std::vector<Pose>&poses,const std::vect
  cv::putText(im,people,{7,35},cv::FONT_HERSHEY_SIMPLEX,.38,cv::Scalar(65,245,100),1,cv::LINE_AA);
 }
 static void captureWorker(){
- while(live){auto t=std::chrono::steady_clock::now();cv::Mat f=capture();if(!f.empty()){std::lock_guard<std::mutex>g(captureLock);latestCapture=std::move(f);++captureSequence;}
-  auto elapsed=std::chrono::steady_clock::now()-t;auto wait=std::chrono::milliseconds(25)-std::chrono::duration_cast<std::chrono::milliseconds>(elapsed);if(wait.count()>0)std::this_thread::sleep_for(wait);
+ while(live){
+  auto t=std::chrono::steady_clock::now();
+  cv::Mat f;
+  try{f=capture();}catch(const cv::Exception&){f.release();}catch(...){f.release();}
+  if(!f.empty()){
+   {
+    std::lock_guard<std::mutex>g(captureLock);
+    latestCapture=f.clone();
+    ++captureSequence;
+   }
+   // Display capture immediately; model download and warm-up run independently.
+   {
+    std::lock_guard<std::mutex>g(frameLock);
+    displayFrame=std::move(f);
+   }
+   if(wnd)InvalidateRect(wnd,nullptr,FALSE);
+  }else{
+   setStatus(L"Screen capture unavailable — check that the desktop is unlocked.");
+  }
+  auto elapsed=std::chrono::steady_clock::now()-t;
+  auto wait=std::chrono::milliseconds(25)-std::chrono::duration_cast<std::chrono::milliseconds>(elapsed);
+  if(wait.count()>0)std::this_thread::sleep_for(wait);
  }
 }
 static std::vector<Pose> smoothPoses(const std::vector<Pose>&in){
@@ -298,7 +318,7 @@ int WINAPI wWinMain(HINSTANCE i,HINSTANCE,PWSTR,int show){
  // is replaced with this underlay in subsequent captures to avoid self-detection.
  underlayFrame=captureRaw();
  WNDCLASSEXW c{sizeof(c)};c.lpfnWndProc=proc;c.hInstance=i;c.hCursor=LoadCursor(nullptr,IDC_ARROW);c.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);c.lpszClassName=L"YuhhhhNative";RegisterClassExW(&c);
- DWORD style=WS_OVERLAPPEDWINDOW;RECT wr{0,0,350,380};AdjustWindowRect(&wr,style,FALSE);
+ DWORD style=WS_OVERLAPPEDWINDOW;RECT wr{0,0,380,350};AdjustWindowRect(&wr,style,FALSE);
  wnd=CreateWindowExW(0,c.lpszClassName,L"Yuhhhh — Human Pose ESP",style,CW_USEDEFAULT,CW_USEDEFAULT,wr.right-wr.left,wr.bottom-wr.top,nullptr,nullptr,i,nullptr);
  if(!wnd)return 1;ShowWindow(wnd,show);UpdateWindow(wnd);
  std::thread cap(captureWorker);std::thread infer(worker);MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
