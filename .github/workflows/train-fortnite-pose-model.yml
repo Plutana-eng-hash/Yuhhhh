@@ -1,0 +1,71 @@
+name: Train Fortnite 17-Joint Pose Model
+on:
+  workflow_dispatch:
+    inputs:
+      epochs:
+        description: Training epochs (start with 20 after annotating a representative set)
+        required: true
+        default: "20"
+        type: string
+      batch:
+        description: Batch size (CPU runner uses at most 4)
+        required: true
+        default: "4"
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: yuhhhh-fortnite-pose-training
+  cancel-in-progress: false
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      ROBOFLOW_API_KEY: ${{ secrets.ROBOFLOW_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for uploaded pose annotations
+        run: |
+          if [ ! -s training/fortnite-pose-annotations.json ]; then
+            echo "::error::Add the exported fortnite-pose-annotations.json at training/fortnite-pose-annotations.json before training."
+            exit 1
+          fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install training dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install ultralytics roboflow pillow onnx
+      - name: Download dataset and convert manual joints
+        run: |
+          python - <<'PY'
+          import os, shutil
+          from pathlib import Path
+          from roboflow import Roboflow
+          key = os.environ.get("ROBOFLOW_API_KEY", "").strip()
+          if not key:
+              raise SystemExit("Missing repository Actions secret ROBOFLOW_API_KEY")
+          loc = Roboflow(api_key=key).workspace("gh2stware-x-aimhub").project("fortnite-z7hzn").version(1).download("yolov11").location
+          shutil.copytree(Path(loc), "fortnite-pose-source", dirs_exist_ok=True)
+          PY
+          python training/convert_fortnite_pose_annotations.py --dataset-root fortnite-pose-source --annotations training/fortnite-pose-annotations.json --output fortnite-pose-yolo
+      - name: Train, validate, and export Fortnite pose model
+        run: |
+          python training/train_fortnite_pose.py --data fortnite-pose-yolo/data.yaml --epochs "${{ inputs.epochs || '20' }}" --batch "${{ inputs.batch || '4' }}" --imgsz 640 --device auto --workers 2
+      - name: Verify pose model and metrics
+        run: |
+          test -s fortnite-pose-training-output/yolo26s-pose.onnx
+          test -s fortnite-pose-training-output/yolo26s-pose-best.pt
+          test -s fortnite-pose-training-output/metrics.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Yuhhhh-Fortnite-17-Joint-Pose-Model
+          path: |
+            fortnite-pose-training-output/yolo26s-pose.onnx
+            fortnite-pose-training-output/yolo26s-pose-best.pt
+            fortnite-pose-training-output/metrics.json
+          if-no-files-found: error
+          retention-days: 30
