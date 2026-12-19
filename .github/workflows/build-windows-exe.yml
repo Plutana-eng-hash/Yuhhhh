@@ -27,11 +27,11 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: |
-            vcpkg/installed
+            vcpkg_installed
             vcpkg/downloads
             vcpkg/buildtrees
             vcpkg/packages
-          key: windows-opencv-dnn-minimal-${{ runner.os }}-2025.11.19-v1
+          key: windows-opencv-dnn-minimal-${{ runner.os }}-manifest-v2
           restore-keys: |
             windows-opencv-dnn-minimal-${{ runner.os }}-
 
@@ -41,14 +41,14 @@ jobs:
           VCPKG_MAX_CONCURRENCY: 8
         run: |
           .\\vcpkg\\bootstrap-vcpkg.bat -disableMetrics
-          .\\vcpkg\\vcpkg.exe install opencv4[dnn]:x64-windows --no-default-features
+          .\\vcpkg\\vcpkg.exe install --triplet=x64-windows
 
       - name: Save OpenCV dependency cache
         if: always()
         uses: actions/cache/save@v4
         with:
           path: |
-            vcpkg/installed
+            vcpkg_installed
             vcpkg/downloads
             vcpkg/buildtrees
             vcpkg/packages
