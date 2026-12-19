@@ -10,7 +10,7 @@ on:
       batch:
         description: Batch size (CPU runner uses at most 4)
         required: true
-        default: "4"
+        default: "8"
         type: string
 permissions:
   contents: read
@@ -65,7 +65,7 @@ jobs:
           python training/convert_fortnite_pose_annotations.py --dataset-root fortnite-pose-source --annotations training/fortnite-pose-annotations.json --output fortnite-pose-yolo
       - name: Train, validate, and export Fortnite pose model
         run: |
-          python training/train_fortnite_pose.py --data fortnite-pose-yolo/data.yaml --epochs "${{ inputs.epochs || '20' }}" --batch "${{ inputs.batch || '4' }}" --imgsz 640 --device "$POSE_DEVICE" --workers 2
+          python training/train_fortnite_pose.py --data fortnite-pose-yolo/data.yaml --epochs "${{ inputs.epochs || '20' }}" --batch "${{ inputs.batch || '8' }}" --imgsz 640 --device "$POSE_DEVICE" --workers 2
       - name: Verify pose model and metrics
         run: |
           test -s fortnite-pose-training-output/yolo26s-pose.onnx
