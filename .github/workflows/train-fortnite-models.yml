@@ -1,19 +1,14 @@
-name: Train Fortnite Detection Models
+name: Train Fortnite 9,835-Image Detector
 on:
   workflow_dispatch:
     inputs:
       epochs:
-        description: YOLO11m detector fine-tuning epochs (use 30+ for stronger results)
-        required: true
-        default: "30"
-        type: string
-      classifier_epochs:
-        description: Character rarity classifier epochs
+        description: Training epochs (20 is a practical CPU-runner default)
         required: true
         default: "20"
         type: string
       imgsz:
-        description: Detector training image size
+        description: Training image size
         required: true
         default: "640"
         type: choice
@@ -21,13 +16,14 @@ on:
       batch:
         description: Batch size (CPU automatically caps at 4)
         required: true
-        default: "4"
+        default: "8"
         type: string
+
 permissions:
   contents: read
 
 concurrency:
-  group: yuhhhh-fortnite-training
+  group: yuhhhh-fortnite-9835-training
   cancel-in-progress: false
 
 jobs:
@@ -36,42 +32,69 @@ jobs:
     timeout-minutes: 350
     env:
       ROBOFLOW_API_KEY: ${{ secrets.ROBOFLOW_API_KEY }}
+      YOLO_CONFIG_DIR: ${{ runner.temp }}/ultralytics
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install CPU-capable training stack
+          cache: pip
+
+      - name: Install CPU training dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install ultralytics huggingface_hub datasets roboflow
-      - name: Verify credentials and training device
+          python -m pip install ultralytics roboflow
+
+      - name: Validate secret and runner
+        shell: bash
         run: |
-          test -n "$ROBOFLOW_API_KEY" || (echo "::error::Add ROBOFLOW_API_KEY from Roboflow." && exit 1)
-          python -c "import torch; print('CUDA:', torch.cuda.is_available()); print('Training device:', 'CUDA' if torch.cuda.is_available() else 'CPU')"
+          if [ -z "$ROBOFLOW_API_KEY" ]; then
+            echo "::error::Missing repository Actions secret ROBOFLOW_API_KEY"
+            exit 1
+          fi
+          python - <<'PY'
+          import torch, ultralytics, roboflow
+          print("PyTorch:", torch.__version__)
+          print("Ultralytics:", ultralytics.__version__)
+          print("CUDA available:", torch.cuda.is_available())
+          PY
           df -h
-      - name: Train detector and character classifier
+
+      - name: Train the 9,835-image Fortnite detector and export ONNX
         run: |
           python training/train_fortnite_models.py \
-            --epochs "${{ inputs.epochs || '10' }}" \
-            --classifier-epochs "${{ inputs.classifier_epochs || '20' }}" \
+            --epochs "${{ inputs.epochs || '20' }}" \
             --imgsz "${{ inputs.imgsz || '640' }}" \
-            --batch "${{ inputs.batch || '4' }}" \
+            --batch "${{ inputs.batch || '8' }}" \
             --device auto --workers 2
-      - uses: actions/upload-artifact@v4
+
+      - name: Verify model outputs
+        shell: bash
+        run: |
+          test -s fortnite-training-output/fortnite-skin-detector.onnx
+          test -s fortnite-training-output/fortnite-skin-detector-best.pt
+          test -s fortnite-training-output/metrics.json
+          python - <<'PY'
+          import json, os
+          p = "fortnite-training-output/fortnite-skin-detector.onnx"
+          assert os.path.getsize(p) > 1_000_000, "ONNX model unexpectedly small"
+          with open("fortnite-training-output/metrics.json", encoding="utf-8") as f:
+              m = json.load(f)
+          print(json.dumps(m, indent=2))
+          PY
+
+      - name: Upload trained Fortnite model
+        uses: actions/upload-artifact@v4
         with:
           name: Yuhhhh-Fortnite-Models
           path: |
-            fortnite-training-output/fortnite-yolo11m.onnx
-            fortnite-training-output/fortnite-yolo11m-best.pt
             fortnite-training-output/fortnite-skin-detector.onnx
             fortnite-training-output/fortnite-skin-detector-best.pt
-            fortnite-training-output/skin-detect-runs/fortnite-skin-9835/
-            fortnite-training-output/fortnite-character-rarity.onnx
-            fortnite-training-output/fortnite-character-rarity-best.pt
             fortnite-training-output/metrics.json
-            fortnite-training-output/detect-runs/fortnite-yolo11m/
-            fortnite-training-output/classify-runs/character-rarity/
+            fortnite-training-output/runs/fortnite-skin-9835/
           if-no-files-found: error
           retention-days: 30
