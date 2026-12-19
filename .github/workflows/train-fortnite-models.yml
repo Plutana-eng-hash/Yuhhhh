@@ -8,11 +8,11 @@ on:
         default: "20"
         type: string
       imgsz:
-        description: Training image size
+        description: Fixed at 640 to match native EXE
         required: true
         default: "640"
         type: choice
-        options: ["512", "640"]
+        options: ["640"]
       batch:
         description: Batch size (CPU automatically caps at 4)
         required: true
