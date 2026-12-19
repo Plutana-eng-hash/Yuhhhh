@@ -40,7 +40,7 @@ To train from the corrected skeletons, add the exported JSON to the repository a
 
 ## Training notes
 
-The existing **Train Fortnite 9,835-Image Detector** workflow trains an object detector only. The existing **Train Fine-Tuned Human Pose Model** workflow fine-tunes the generic COCO pose model only. Neither one automatically turns the Fortnite bounding boxes into Fortnite skeleton labels.
+The **Train Fortnite YOLO26 Detector** workflow downloads dataset version 1 using Roboflow's `yolo26` export, fine-tunes `yolo26n.pt` for 20 epochs at 640×640, validates the checkpoint, exports `fortnite-skin-detector.onnx`, and runs a real ONNX Runtime CPU inference check before uploading the ONNX, `.pt` checkpoint, and metrics as the `Yuhhhh-Fortnite-YOLO26-ONNX` artifact. Add the repository Actions secret `ROBOFLOW_API_KEY`, then open **Actions → Train Fortnite YOLO26 Detector → Run workflow**. The export uses `end2end=False` intentionally: it keeps the raw `[cx, cy, width, height, class scores]` tensor layout expected by the detector parser in `src/main.cpp`. The **Train Fine-Tuned Human Pose Model** workflow is separate and fine-tunes the generic COCO pose model; the YOLO26 detector does not create skeleton keypoints.
 
 A Fortnite-specific skeleton model must be trained on the new keypoint annotations and validated on a held-out set. Do not replace the app's pose model with the Fortnite object-detection ONNX file. The correct deployable result is a trained pose ONNX model packaged beside the EXE as `yolo26s-pose.onnx`; a DLL configuration shim is not a substitute for pose training.
 
