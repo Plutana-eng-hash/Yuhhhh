@@ -3,7 +3,8 @@
 #include <windows.h>
 #include <wininet.h>
 #include <opencv2/opencv.hpp>
-#include <opencv2/dnn.hpp>
+#include <onnxruntime_cxx_api.h>
+#include <dml_provider_factory.h>
 #include <atomic>
 #include <thread>
 #include <mutex>
@@ -17,6 +18,8 @@
 #include <chrono>
 #include <cstdint>
 #include <limits>
+#include <array>
+#include <memory>
 
 namespace fs=std::filesystem;
 static constexpr int S=640, K=17;
@@ -75,19 +78,35 @@ static float iou(const cv::Rect&a,const cv::Rect&b){
  int x1=std::max(a.x,b.x),y1=std::max(a.y,b.y),x2=std::min(a.x+a.width,b.x+b.width),y2=std::min(a.y+a.height,b.y+b.height);
  int iw=std::max(0,x2-x1),ih=std::max(0,y2-y1);float inter=(float)iw*ih,uni=(float)a.area()+b.area()-inter;return uni>0?inter/uni:0.f;
 }
-static std::vector<Pose> runPose(cv::dnn::Net&net,const cv::Mat&im){
+static std::vector<Pose> runPose(Ort::Session& session,const cv::Mat& im){
  const int side=inputSize;const float scale=std::min(side/(float)im.cols,side/(float)im.rows);
  int nw=std::max(1,(int)std::round(im.cols*scale)),nh=std::max(1,(int)std::round(im.rows*scale));
  int px=(side-nw)/2,py=(side-nh)/2;
  cv::Mat canvas(side,side,CV_8UC3,cv::Scalar(114,114,114)),rs;
  cv::resize(im,rs,{nw,nh},0,0,cv::INTER_LINEAR);rs.copyTo(canvas({px,py,nw,nh}));
- cv::Mat blob=cv::dnn::blobFromImage(canvas,1.0/255.0,{side,side},{},true,false);
- net.setInput(blob);cv::Mat o=net.forward();std::vector<Pose> candidates,kept;
- if(o.dims!=3||o.type()!=CV_32F)return kept;
- const bool channelFirst=(o.size[1]==56);
- const int rows=channelFirst?o.size[2]:o.size[1],cols=channelFirst?o.size[1]:o.size[2];
- if(cols<56||rows<=0)return kept;
- auto at=[&](int row,int col)->float{return channelFirst?o.ptr<float>(0,col)[row]:o.ptr<float>(0,row)[col];};
+ // ONNX Runtime expects NCHW RGB float input. Keep preprocessing outside the GPU session
+ // so the same tensor is used by DirectML and the CPU fallback.
+ std::vector<float> input((size_t)3*side*side);
+ for(int y=0;y<side;y++){const cv::Vec3b*row=canvas.ptr<cv::Vec3b>(y);for(int x=0;x<side;x++){
+  const auto&v=row[x];size_t i=(size_t)y*side+x;
+  input[i]=(float)v[2]/255.f;input[(size_t)side*side+i]=(float)v[1]/255.f;input[(size_t)2*side*side+i]=(float)v[0]/255.f;
+ }}
+ std::array<int64_t,4> dims{1,3,side,side};
+ Ort::MemoryInfo mem=Ort::MemoryInfo::CreateCpu(OrtArenaAllocator,OrtMemTypeDefault);
+ Ort::Value tensor=Ort::Value::CreateTensor<float>(mem,input.data(),input.size(),dims.data(),dims.size());
+ Ort::AllocatorWithDefaultOptions allocator;
+ auto inputName=session.GetInputNameAllocated(0,allocator);
+ auto outputName=session.GetOutputNameAllocated(0,allocator);
+ const char* inNames[]={inputName.get()};const char* outNames[]={outputName.get()};
+ auto outputs=session.Run(Ort::RunOptions{nullptr},inNames,&tensor,1,outNames,1);
+ if(outputs.empty()||!outputs[0].IsTensor())return {};
+ auto info=outputs[0].GetTensorTypeAndShapeInfo();auto shape=info.GetShape();
+ if(shape.size()!=3||shape[0]!=1)return {};
+ const float*data=outputs[0].GetTensorData<float>();
+ const bool channelFirst=(shape[1]==56);const int rows=(int)(channelFirst?shape[2]:shape[1]);
+ const int cols=(int)(channelFirst?shape[1]:shape[2]);if(cols<56||rows<=0)return {};
+ auto at=[&](int row,int col)->float{return channelFirst?data[(size_t)col*rows+row]:data[(size_t)row*cols+col];};
+ std::vector<Pose> candidates,kept;
  for(int i=0;i<rows;i++){
   float conf=at(i,4);if(!std::isfinite(conf)||conf<personThreshold)continue;
   float cx=at(i,0),cy=at(i,1),bw=at(i,2),bh=at(i,3);
@@ -149,7 +168,6 @@ static std::vector<Pose> smoothPoses(const std::vector<Pose>&in){
 static void worker(){
  try{
   auto dir=exeDir();fs::path model=dir/L"yolo26n-pose.onnx";
-  // Precision module is opt-in: place enable_precision_module.txt beside the EXE.
   if(fs::exists(dir/L"enable_precision_module.txt")){
    precisionModule=LoadLibraryW((dir/L"YuhhhhPosePrecision.dll").c_str());
    if(precisionModule){auto get=(GetPoseModuleConfigFn)GetProcAddress(precisionModule,"YuhhhhGetPoseModuleConfig");
@@ -158,18 +176,38 @@ static void worker(){
   }
   const wchar_t*url=(precisionConfig?L"https://huggingface.co/prithivMLmods/YOLO26-ONNX/resolve/main/yolo26s-pose/yolo26s-pose.onnx":L"https://huggingface.co/prithivMLmods/YOLO26-ONNX/resolve/main/yolo26n-pose/yolo26n-pose.onnx");
   if(!getModel(model,url)){setStatus(L"Pose model download failed — check internet.");return;}
-  cv::setNumThreads(std::clamp((int)std::thread::hardware_concurrency()/2,1,4));
-  auto net=cv::dnn::readNetFromONNX(model.string());net.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);net.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
-  setStatus(precisionConfig?L"Live • Precision model module active":L"Live • Fast model • CPU");
+  Ort::Env env(ORT_LOGGING_LEVEL_WARNING,"Yuhhhh");
+  Ort::SessionOptions gpuOptions;gpuOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+  gpuOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);gpuOptions.SetIntraOpNumThreads(1);gpuOptions.SetInterOpNumThreads(1);
+  bool gpuActive=false;std::unique_ptr<Ort::Session> session;
+  try{
+   OrtSessionOptionsAppendExecutionProvider_DML(gpuOptions,0);
+   session=std::make_unique<Ort::Session>(env,model.c_str(),gpuOptions);gpuActive=true;
+  }catch(const Ort::Exception&){
+   setStatus(L"GPU provider unavailable — switching to CPU…");
+  }
+  if(!session){
+   Ort::SessionOptions cpuOptions;cpuOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+   cpuOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
+   cpuOptions.SetIntraOpNumThreads(std::clamp((int)std::thread::hardware_concurrency()/2,1,4));
+   cpuOptions.SetInterOpNumThreads(1);
+   session=std::make_unique<Ort::Session>(env,model.c_str(),cpuOptions);
+  }
+  // Warm up once so the first visible frame does not pay the model initialization cost.
+  cv::Mat warm(inputSize,inputSize,CV_8UC3,cv::Scalar(114,114,114));
+  (void)runPose(*session,warm);
+  setStatus(gpuActive?L"Live • DirectML GPU acceleration":L"Live • ONNX Runtime CPU fallback");
   uint64_t seen=0;
   while(live){cv::Mat f;uint64_t seq=0;{std::lock_guard<std::mutex>g(captureLock);seq=captureSequence;if(seq!=seen&&!latestCapture.empty())f=latestCapture.clone();}
    if(f.empty()){std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;}
-   seen=seq;auto t=std::chrono::steady_clock::now();auto poses=smoothPoses(runPose(net,f));
+   seen=seq;auto t=std::chrono::steady_clock::now();auto poses=smoothPoses(runPose(*session,f));
    latency=(int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-t).count();
    {std::lock_guard<std::mutex>g(frameLock);displayFrame=std::move(f);displayPoses=std::move(poses);}
    if(wnd)InvalidateRect(wnd,nullptr,FALSE);
   }
- }catch(const cv::Exception&e){std::wstring s(e.what(),e.what()+strlen(e.what()));setStatus(L"Vision error: "+s);}catch(...){setStatus(L"Unexpected native error");}
+ }catch(const Ort::Exception&e){std::string msg=e.what();std::wstring ws(msg.begin(),msg.end());setStatus(L"ONNX Runtime error: "+ws);}
+ catch(const cv::Exception&e){std::string msg=e.what();std::wstring ws(msg.begin(),msg.end());setStatus(L"Vision error: "+ws);}
+ catch(...){setStatus(L"Unexpected native error");}
  if(precisionModule){FreeLibrary(precisionModule);precisionModule=nullptr;}
 }
 static void paint(HWND h,HDC dc){
