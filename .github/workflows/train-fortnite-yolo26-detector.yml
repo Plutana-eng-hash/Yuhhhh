@@ -35,7 +35,7 @@ jobs:
           ROBOFLOW_API_KEY: ${{ secrets.ROBOFLOW_API_KEY }}
         run: |
           python training/train_fortnite_models.py \
-            --epochs 20 \
+            --epochs 10 \
             --imgsz 640 \
             --batch 8 \
             --device auto \
