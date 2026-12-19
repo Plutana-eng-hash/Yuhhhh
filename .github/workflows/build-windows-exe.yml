@@ -73,21 +73,21 @@ jobs:
       - name: Download human pose model
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri "https://huggingface.co/prithivMLmods/YOLO26-ONNX/resolve/main/yolo26n-pose/yolo26n-pose.onnx" -OutFile "build/Release/yolo26n-pose.onnx"
-          if ((Get-Item "build/Release/yolo26n-pose.onnx").Length -lt 1000000) { throw "Downloaded pose model is unexpectedly small." }
+          Invoke-WebRequest -Uri "https://huggingface.co/prithivMLmods/YOLO26-ONNX/resolve/1079a1c407c945f7af2c7cf8fa30e3bcfba518b5/yolo26s-pose/yolo26s-pose.onnx" -OutFile "build/Release/yolo26s-pose.onnx"
+          if ((Get-Item "build/Release/yolo26s-pose.onnx").Length -lt 30000000) { throw "Downloaded pose model is incomplete or unexpectedly small." }
 
       - name: Verify output
         shell: pwsh
         run: |
           if (!(Test-Path "build/Release/Yuhhhh.exe")) { throw "Yuhhhh.exe missing" }
-          if (!(Test-Path "build/Release/yolo26n-pose.onnx")) { throw "Pose model missing" }
+          if (!(Test-Path "build/Release/yolo26s-pose.onnx")) { throw "Pose model missing" }
 
       - name: Package application
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force package | Out-Null
           Copy-Item build/Release/Yuhhhh.exe package/
-          Copy-Item build/Release/yolo26n-pose.onnx package/
+          Copy-Item build/Release/yolo26s-pose.onnx package/
           Copy-Item onnxruntime/runtimes/win-x64/native/onnxruntime.dll package/
           if (Test-Path "onnxruntime/runtimes/win-x64/native/onnxruntime_providers_shared.dll") { Copy-Item onnxruntime/runtimes/win-x64/native/onnxruntime_providers_shared.dll package/ }
           Copy-Item directml/bin/x64-win/DirectML.dll package/
