@@ -121,7 +121,7 @@ static void worker(){
  while(live){auto t=std::chrono::steady_clock::now();cv::Mat f=capture();if(f.empty()){std::this_thread::sleep_for(std::chrono::milliseconds(100));continue;}auto poses=runPose(net,f);latency=(int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-t).count();{std::lock_guard<std::mutex>g(frameLock);displayFrame=std::move(f);displayPoses=std::move(poses);}if(latency<40)std::this_thread::sleep_for(std::chrono::milliseconds(40-latency));if(wnd)InvalidateRect(wnd,nullptr,FALSE);}
  }catch(const cv::Exception&e){std::wstring s(e.what(),e.what()+strlen(e.what()));setStatus(L"Vision error: "+s);}catch(...){setStatus(L"Unexpected native error");}}
 static void paint(HWND h,HDC dc){
- RECT rc{};GetClientRect(h,&rc);FillRect(dc,&rc,(HBRUSH)GetStockObject(BLACK));
+ RECT rc{};GetClientRect(h,&rc);FillRect(dc,&rc,(HBRUSH)GetStockObject(BLACK_BRUSH));
  cv::Mat frame;std::vector<Pose> poses;
  {std::lock_guard<std::mutex>g(frameLock);if(!displayFrame.empty())frame=displayFrame.clone();poses=displayPoses;}
  RECT box{5,5,rc.right-5,rc.bottom-5};int bw=box.right-box.left,bh=box.bottom-box.top;
