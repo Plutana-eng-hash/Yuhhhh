@@ -8,7 +8,7 @@ on:
       epochs:
         description: Fine-tuning epochs
         required: true
-        default: "15"
+        default: "4"
         type: string
       confidence:
         description: Teacher detection confidence threshold
@@ -25,7 +25,7 @@ jobs:
     # Set repository variable FORTNITE_GPU_RUNNER to the exact name of an enabled GPU larger runner.
     # Without it, use the standard CPU runner (CUDA auto-detection safely falls back). 
     runs-on: ${{ vars.FORTNITE_GPU_RUNNER || 'ubuntu-latest' }}
-    timeout-minutes: 350
+    timeout-minutes: 180
     env:
       ROBOFLOW_API_KEY: ${{ secrets.ROBOFLOW_API_KEY }}
     steps:
@@ -46,7 +46,7 @@ jobs:
             echo "No NVIDIA GPU detected; using CPU PyTorch"
             python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
             echo "TRAIN_DEVICE=cpu" >> "$GITHUB_ENV"
-            echo "TRAIN_BATCH=4" >> "$GITHUB_ENV"
+            echo "TRAIN_BATCH=8" >> "$GITHUB_ENV"
             echo "TRAIN_AMP=false" >> "$GITHUB_ENV"
           fi
           python -m pip install ultralytics roboflow pyyaml
@@ -66,10 +66,10 @@ jobs:
       - name: Generate conservative teacher pose labels
         run: |
           DATASET_DIR="$(cat dataset-location.txt)"
-          python training/create_fortnite_pseudo_pose.py --source "$DATASET_DIR" --output fortnite-pseudo-pose --confidence "${{ inputs.confidence || '0.45' }}" --joint-confidence 0.35 --imgsz 640 --device "$TRAIN_DEVICE"
+          python training/create_fortnite_pseudo_pose.py --source "$DATASET_DIR" --output fortnite-pseudo-pose --confidence "${{ inputs.confidence || '0.45' }}" --joint-confidence 0.35 --imgsz 416 --batch "$TRAIN_BATCH" --max-train-images 3000 --max-val-images 600 --device "$TRAIN_DEVICE"
       - name: Fine-tune Fortnite pose model
         run: |
-          yolo pose train model=yolo26s-pose.pt data=fortnite-pseudo-pose/data.yaml epochs=${{ inputs.epochs || '15' }} imgsz=640 batch=${TRAIN_BATCH} workers=2 device=${TRAIN_DEVICE} patience=5 cache=False amp=${TRAIN_AMP} seed=71 deterministic=True project=fortnite-pose-runs name=fortnite-pseudo-finetune
+          yolo pose train model=yolo26n-pose.pt data=fortnite-pseudo-pose/data.yaml epochs=${{ inputs.epochs || '4' }} imgsz=416 batch=${TRAIN_BATCH} workers=2 device=${TRAIN_DEVICE} patience=2 cache=False amp=${TRAIN_AMP} seed=71 deterministic=False plots=False save=True project=fortnite-pose-runs name=fortnite-pseudo-finetune
       - name: Export and verify module model
         run: |
           python - <<'PY'
@@ -88,7 +88,7 @@ jobs:
           shutil.copy2(exported, out / "fortnite-pose.onnx")
           shutil.copy2(run, out / "fortnite-pose-best.pt")
           report = {
-              "model": "YOLO26s-pose fine-tuned on Fortnite imagery",
+              "model": "YOLO26n-pose fine-tuned on sampled Fortnite imagery",
               "training": "teacher-generated pseudo-labels; not human-verified ground truth",
               "pseudo_dataset": "fortnite-pseudo-pose/data.yaml",
               "onnx_bytes": (out / "fortnite-pose.onnx").stat().st_size,
