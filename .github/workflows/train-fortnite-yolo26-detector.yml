@@ -3,6 +3,10 @@ name: Train Fortnite YOLO26 Detector
 on:
   # Manual only: do not let unrelated pushes restart a long training run.
   workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/train-fortnite-yolo26-detector.yml"
+      - "training/train_fortnite_models.py"
 
 permissions:
   contents: read
